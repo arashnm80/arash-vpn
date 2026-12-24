@@ -1,1 +1,31 @@
-<!doctype html><title>Arash VPN</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arash VPN</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div id="status" role="status" aria-live="polite">
+    <strong id="status-title">Loading</strong>
+    <span id="status-detail"></span>
+  </div>
+  <button id="power" class="power" disabled>Connect</button>
+</header>
+<nav role="tablist" aria-label="Sections">
+  <button role="tab" data-tab="rules">Rules</button>
+  <button role="tab" data-tab="connections">Connections</button>
+  <button role="tab" data-tab="proxies">Proxies</button>
+  <button role="tab" data-tab="settings">Settings</button>
+  <button role="tab" data-tab="log">Log</button>
+</nav>
+<div id="notices"></div>
+<main id="main" role="tabpanel"></main>
+<dialog id="dialog"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

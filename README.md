@@ -1,1 +1,83 @@
-# arash-vpn
+# Arash VPN
+
+Arash VPN sends a Windows PC through a SOCKS5 proxy, and lets you decide per app, domain, IP address, country, port and protocol what goes through the proxy, what goes direct and what is blocked. It is an open-source alternative to Proxifier that covers UDP as well as TCP.
+
+![The rules page](docs/rules.png)
+
+It is one executable of about 20 MB with no installer and no driver to set up. In the end-to-end test it used about 25 MB of memory (measured on Linux). The window is a small page shown by Edge, so nothing extra stays in memory while it is closed.
+
+## Get started
+
+1. Download `arash-vpn.exe`: open the latest successful run under **Actions**, then **arash-vpn-windows-x64**. Tagged versions are also under **Releases**.
+2. Run it. Windows asks for administrator rights, which creating a network adapter needs. The file is not code-signed, so SmartScreen may warn you.
+3. Add your SOCKS5 proxy and press **Test proxy**. The test tells you separately whether TCP and UDP work.
+4. Choose where **Everything else** goes, add rules, and press **Connect**.
+
+Closing the window leaves the app in the notification area. Settings are in `%AppData%\ArashVPN\config.json`; a proxy password is stored there as plain text.
+
+## Use it with PattN or v2rayN
+
+1. In PattN, choose **Clear system proxy**, and keep PattN's own **TUN mode off**. With the system proxy on, browsers talk to PattN directly and your rules never see their traffic.
+2. Make sure UDP is enabled in PattN's core settings.
+3. In Arash VPN, add the proxy `127.0.0.1`, port `10808` (PattN's local mixed or SOCKS port; check it in PattN's settings).
+4. If your server is reached by name rather than IP address, enter that name under **Server names used by the proxy program**. Without it, PattN may be unable to find its server again after a disconnect.
+
+The program that provides a local proxy is detected and kept out of the tunnel, so its traffic does not loop.
+
+To send only some apps through PattN, set **Everything else** to **Direct** and add a **Use proxy** rule with those apps. For the opposite, set it to the proxy and add **Go direct** rules.
+
+## Google Meet and other calls in Firefox and Zen
+
+Calls use UDP. A browser's proxy setting only covers TCP, so call traffic goes around the proxy or fails, and browsers differ in how they recover. In the tunnel, both kinds of traffic of every app take the same route.
+
+1. Follow the PattN steps above, and set any proxy inside Firefox or Zen to **No proxy**.
+2. Add a **Use proxy** rule with `firefox.exe` and `zen.exe`.
+3. Press **Test proxy**.
+   - UDP works: leave **UDP traffic** at **Through the proxy**.
+   - UDP fails: your server or its protocol does not carry UDP. Set **UDP traffic** to **Block**. Meet then switches to TCP at once instead of losing the call, with somewhat more delay.
+
+## Rules
+
+A connection takes the first rule that matches, from top to bottom. Within a rule, every filled-in condition must match, except that domains, IP addresses and countries count together: any one of them is enough.
+
+| Condition | Examples |
+| --- | --- |
+| Apps | `firefox.exe`, `C:\Games\` (a folder), `C:\Tools\app.exe`, `steam*.exe` |
+| Domains | `example.com` (with subdomains), `=example.com` (only that), `*.example.com`, `*ads*`, `geosite:netflix`, `geosite:category-ir` |
+| IP addresses | `1.2.3.4`, `10.0.0.0/8`, `1.1.1.1-1.1.1.9` |
+| Countries | where the server's address is registered |
+| Ports | `443`, `8000-9000` |
+
+Country and `geosite:` lists come from [sing-geoip](https://github.com/SagerNet/sing-geoip) and [sing-geosite](https://github.com/SagerNet/sing-geosite). They are downloaded when a rule first needs them, through your proxy if possible, and refreshed weekly.
+
+## Good to know
+
+- **DNS.** Windows looks names up in one shared service, so a lookup cannot be tied to an app. Lookups go through the proxy when **Everything else** does, and through your normal DNS when it is **Direct**. Rules with domains and no apps override that for their domains.
+- **Encrypted names.** Domains are recognised from DNS, TLS, HTTP and QUIC. A browser that uses its own encrypted DNS together with Encrypted Client Hello can hide them; app, IP and country rules still work.
+- **If the proxy stops** while you are connected, proxied traffic fails; it does not fall back to your normal connection. If you quit the app, traffic goes direct again.
+- **Ping** does not go through SOCKS5, which only carries TCP and UDP.
+- **Applying changed rules** reconnects, so running downloads and calls are interrupted.
+
+## Build and test
+
+You need Go 1.27 or later.
+
+```bash
+GOOS=windows CGO_ENABLED=0 go build -tags with_gvisor -trimpath -ldflags "-s -w -checklinkname=0 -H=windowsgui" -o dist/arash-vpn.exe .
+```
+
+`cmd/e2e` runs a built executable against a stand-in SOCKS5 server with real TCP and UDP traffic. It needs administrator rights and takes over the network while it runs. GitHub Actions runs it on Windows for every push. The engine also runs on Linux, for development.
+
+| Path | Contents |
+| --- | --- |
+| `internal/config` | settings, validation, rule syntax |
+| `internal/engine` | turns settings into engine options, runs the tunnel |
+| `internal/platform` | Windows calls: processes, start at sign-in, system proxy |
+| `internal/server` | local control API and the window |
+| `internal/desktop` | notification-area icon |
+
+After changing `winres/`, run `go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64,arm64`.
+
+## Licence
+
+GPL-3.0-or-later. The tunnel is built on [sing-box](https://github.com/SagerNet/sing-box) (GPL-3.0-or-later) and Wintun. This project is not associated with sing-box or Proxifier.
