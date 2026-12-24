@@ -31,6 +31,21 @@ jobs:
       - name: End-to-end test with real traffic
         timeout-minutes: 6
         run: ./e2e.exe -online -app dist/arash-vpn.exe
+      - name: Tray icon and window start and quit
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\gui"
+          $app = Start-Process dist/arash-vpn.exe -ArgumentList "--dir", $dir -PassThru
+          Start-Sleep 8
+          if ($app.HasExited) { throw "the app closed by itself" }
+          $s = Get-Content "$dir\session.json" | ConvertFrom-Json
+          $h = @{ "X-Token" = $s.token }
+          $page = Invoke-WebRequest "http://$($s.host)/app.js"
+          "page: $($page.StatusCode), programs: $((Invoke-RestMethod "http://$($s.host)/api/processes" -Headers $h).Count)"
+          "windows: $((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object MainWindowTitle) -join ', ')"
+          "memory: {0:N0} MB private" -f ((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
+          Invoke-RestMethod "http://$($s.host)/api/quit" -Method Post -Headers $h | Out-Null
+          if (-not $app.WaitForExit(10000)) { throw "the app did not quit" }
       - uses: actions/upload-artifact@v4
         with:
           name: arash-vpn-windows-x64
