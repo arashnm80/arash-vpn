@@ -212,10 +212,12 @@ func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.
 func (e *Engine) inspect(ctx context.Context, proxies []config.Proxy) (environment, error) {
 	env := environment{hasIPv6: hasIPv6(), ruleSetFile: e.geo.path}
 	if self, err := os.Executable(); err == nil {
-		if real, err := filepath.EvalSymlinks(self); err == nil {
-			self = real
-		}
+		// Windows reports the path a program was started with, which can be
+		// a short (8.3) or linked one, so both spellings are needed.
 		env.bypassPaths = append(env.bypassPaths, self)
+		if real, err := filepath.EvalSymlinks(self); err == nil && real != self {
+			env.bypassPaths = append(env.bypassPaths, real)
+		}
 	}
 	for _, p := range proxies {
 		dialer := net.Dialer{Timeout: 8 * time.Second}

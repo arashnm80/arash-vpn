@@ -4,7 +4,7 @@ Arash VPN sends a Windows PC through a SOCKS5 proxy, and lets you decide per app
 
 ![The rules page](docs/rules.png)
 
-It is one executable of about 20 MB with no installer and no driver to set up. In the end-to-end test it used about 25 MB of memory (measured on Linux). The window is a small page shown by Edge, so nothing extra stays in memory while it is closed.
+It is one executable of about 20 MB with no installer and no driver to set up. In the end-to-end test on Windows it used 54 MB of memory after moving 512 MB of data. The window is a small page shown by Edge, so nothing extra stays in memory while it is closed.
 
 ## Get started
 

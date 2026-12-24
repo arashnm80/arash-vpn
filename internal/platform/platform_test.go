@@ -3,20 +3,21 @@ package platform
 import (
 	"net"
 	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 )
 
-func self(t *testing.T) string {
+// isSelf compares files, as one file can have several path spellings.
+func isSelf(t *testing.T, path string) bool {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if real, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = real
+	a, err := os.Stat(exe)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return exe
+	b, err := os.Stat(path)
+	return err == nil && os.SameFile(a, b)
 }
 
 func TestListenerPath(t *testing.T) {
@@ -28,8 +29,8 @@ func TestListenerPath(t *testing.T) {
 		}
 		defer l.Close()
 		got, err := ListenerPath(l.Addr().(*net.TCPAddr).Port)
-		if err != nil || !strings.EqualFold(got, self(t)) {
-			t.Errorf("%s: got %q, %v; want %q", addr, got, err, self(t))
+		if err != nil || !isSelf(t, got) {
+			t.Errorf("%s: got %q, %v", addr, got, err)
 		}
 	}
 	if got, err := ListenerPath(1); err == nil {
@@ -43,7 +44,7 @@ func TestProcessesIncludesSelf(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range list {
-		if strings.EqualFold(p.Path, self(t)) {
+		if isSelf(t, p.Path) {
 			return
 		}
 	}
