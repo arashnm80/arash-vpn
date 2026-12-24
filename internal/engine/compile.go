@@ -1,0 +1,395 @@
+package engine
+
+import (
+	"net/netip"
+	"sort"
+	"strings"
+
+	"github.com/arashnm80/arash-vpn/internal/config"
+	"go4.org/netipx"
+)
+
+type object = map[string]any
+
+const (
+	tagDirect   = "direct"
+	tagLocalDNS = "dns-local"
+)
+
+func proxyTag(p config.Proxy) string { return "proxy-" + p.ID }
+func dnsTag(p config.Proxy) string   { return "dns-" + p.ID }
+
+// environment is what compile needs to know about this computer.
+type environment struct {
+	// bypassPaths are executables that must never be tunnelled: this program,
+	// and the local program that provides the SOCKS proxy (tunnelling it
+	// would send the proxy's own traffic back into the proxy).
+	bypassPaths []string
+	hasIPv6     bool
+	ruleSetFile func(tag string) string
+}
+
+type compiled struct {
+	options object
+	// ruleNames[i] is the display name of route rule i.
+	ruleNames []string
+}
+
+// ruleSets returns the geo lists the enabled rules need, for example
+// "geoip-ir" and "geosite-netflix".
+func ruleSets(c *config.Config) []string {
+	seen := map[string]bool{}
+	for _, r := range c.Rules {
+		if !r.Enabled {
+			continue
+		}
+		ip, site := ruleLists(r)
+		for _, tag := range append(ip, site...) {
+			seen[tag] = true
+		}
+	}
+	tags := make([]string, 0, len(seen))
+	for tag := range seen {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	return tags
+}
+
+func ruleLists(r config.Rule) (ip, site []string) {
+	for _, cc := range r.Countries {
+		ip = append(ip, "geoip-"+strings.ToLower(cc))
+	}
+	for _, s := range r.Domains {
+		if d, err := config.ParseDomain(s); err == nil && d.Kind == config.DomainList {
+			site = append(site, "geosite-"+d.Value)
+		}
+	}
+	return ip, site
+}
+
+// usedProxies returns the proxies that traffic can actually reach.
+func usedProxies(c *config.Config) []config.Proxy {
+	used := map[string]bool{}
+	mark := func(action, id string) {
+		if p, ok := c.FindProxy(id); ok && action == config.ActionProxy {
+			used[p.ID] = true
+		}
+	}
+	for _, r := range c.Rules {
+		if r.Enabled {
+			mark(r.Action, r.ProxyID)
+		}
+	}
+	mark(c.Default.Action, c.Default.ProxyID)
+	var out []config.Proxy
+	for _, p := range c.Proxies {
+		if used[p.ID] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func domainConditions(domains []string) object {
+	o := object{}
+	add := func(key, value string) {
+		list, _ := o[key].([]string)
+		o[key] = append(list, value)
+	}
+	for _, s := range domains {
+		d, err := config.ParseDomain(s)
+		if err != nil {
+			continue
+		}
+		switch d.Kind {
+		case config.DomainTree:
+			add("domain", d.Value)
+			add("domain_suffix", "."+d.Value)
+		case config.DomainSub:
+			add("domain_suffix", "."+d.Value)
+		case config.DomainExact:
+			add("domain", d.Value)
+		case config.DomainPattern:
+			add("domain_regex", d.Value)
+		}
+	}
+	return o
+}
+
+func ipConditions(ips []string) []string {
+	var out []string
+	for _, s := range ips {
+		first, last, err := config.ParseIPs(s)
+		if err != nil {
+			continue
+		}
+		for _, p := range netipx.IPRangeFrom(first, last).Prefixes() {
+			out = append(out, p.String())
+		}
+	}
+	return out
+}
+
+// conditions splits a rule into matchers that are alternatives of each other.
+// Lists get their own matcher because mixing a rule-set with inline addresses
+// in one matcher does not reliably mean "either".
+func conditions(r config.Rule) []object {
+	base := object{}
+	if len(r.Apps) > 0 {
+		var apps []string
+		for _, a := range r.Apps {
+			apps = append(apps, config.AppRegex(a))
+		}
+		base["process_path_regex"] = apps
+	}
+	var ports []int
+	var portRanges []string
+	for _, s := range r.Ports {
+		from, to, err := config.ParsePorts(s)
+		if err != nil {
+			continue
+		}
+		if from == to {
+			ports = append(ports, from)
+		} else {
+			portRanges = append(portRanges, strings.ReplaceAll(strings.ReplaceAll(s, " ", ""), "-", ":"))
+		}
+	}
+	if ports != nil {
+		base["port"] = ports
+	}
+	if portRanges != nil {
+		base["port_range"] = portRanges
+	}
+	if r.Network != "" {
+		base["network"] = r.Network
+	}
+
+	var out []object
+	inline := domainConditions(r.Domains)
+	if cidrs := ipConditions(r.IPs); cidrs != nil {
+		inline["ip_cidr"] = cidrs
+	}
+	if len(inline) > 0 {
+		out = append(out, merge(base, inline))
+	}
+	ip, site := ruleLists(r)
+	if lists := append(ip, site...); len(lists) > 0 {
+		out = append(out, merge(base, object{"rule_set": lists}))
+	}
+	if out == nil {
+		out = []object{base}
+	}
+	return out
+}
+
+func merge(a, b object) object {
+	o := make(object, len(a)+len(b))
+	for k, v := range a {
+		o[k] = v
+	}
+	for k, v := range b {
+		o[k] = v
+	}
+	return o
+}
+
+func compile(c *config.Config, env environment) compiled {
+	var (
+		rules []object
+		names []string
+	)
+	add := func(name string, r object) {
+		rules = append(rules, r)
+		names = append(names, name)
+	}
+
+	// send emits the rules that carry out an action for one matcher.
+	send := func(name string, match object, action, proxyID string) {
+		switch action {
+		case config.ActionDirect:
+			add(name, merge(match, object{"action": "route", "outbound": tagDirect}))
+		case config.ActionBlock:
+			add(name, merge(match, object{"action": "reject"}))
+		case config.ActionProxy:
+			p, ok := c.FindProxy(proxyID)
+			if !ok {
+				// Never fall back to an unprotected connection.
+				add(name, merge(match, object{"action": "reject"}))
+				return
+			}
+			network, _ := match["network"].(string)
+			if network != "tcp" {
+				udp := merge(match, object{"network": "udp"})
+				switch p.UDP {
+				case config.UDPBlock:
+					add(name, merge(udp, object{"action": "reject"}))
+				case config.UDPDirect:
+					add(name, merge(udp, object{"action": "route", "outbound": tagDirect}))
+				}
+			}
+			add(name, merge(match, object{"action": "route", "outbound": proxyTag(p)}))
+		}
+	}
+
+	if len(env.bypassPaths) > 0 {
+		add("Proxy program", object{"process_path_regex": exactPaths(env.bypassPaths), "action": "route", "outbound": tagDirect})
+	}
+	add("DNS", object{"port": 53, "action": "hijack-dns"})
+	if c.Settings.BypassLAN {
+		add("Local network", object{"ip_is_private": true, "action": "route", "outbound": tagDirect})
+		add("Local network", object{"ip_cidr": []string{"224.0.0.0/3", "ff00::/8"}, "action": "route", "outbound": tagDirect})
+	}
+	if !c.Settings.IPv6 {
+		add("IPv6 off", object{"ip_version": 6, "action": "reject"})
+	}
+
+	// The engine forgets a UDP flow on these ports after 10 to 30 idle seconds.
+	// Calls (WebRTC) and other long-lived sessions need their flow kept.
+	add("", object{"network": "udp", "port": []int{443, 3478}, "action": "route-options", "udp_timeout": "3m"})
+
+	needDomains := false
+	for _, r := range c.Rules {
+		if r.Enabled && len(r.Domains) > 0 {
+			needDomains = true
+		}
+	}
+	if needDomains {
+		// Reads the host name from TLS, HTTP and QUIC. It is only switched on
+		// when a rule needs it, as it holds each new connection for a moment.
+		add("", object{"action": "sniff", "sniffer": []string{"tls", "http", "quic"}, "timeout": "100ms"})
+	}
+	for _, r := range c.Rules {
+		if !r.Enabled {
+			continue
+		}
+		for _, match := range conditions(r) {
+			send(r.Name, match, r.Action, r.ProxyID)
+		}
+	}
+	final := tagDirect
+	switch c.Default.Action {
+	case config.ActionBlock:
+		send("Everything else", object{"network": []string{"tcp", "udp"}}, config.ActionBlock, "")
+	case config.ActionProxy:
+		if p, ok := c.FindProxy(c.Default.ProxyID); ok {
+			final = proxyTag(p)
+			if p.UDP == config.UDPBlock || p.UDP == config.UDPDirect {
+				send("Everything else", object{}, config.ActionProxy, p.ID)
+			}
+		}
+	}
+
+	outbounds := []object{{"type": "direct", "tag": tagDirect}}
+	for _, p := range c.Proxies {
+		o := object{"type": "socks", "tag": proxyTag(p), "server": p.Host, "server_port": p.Port, "version": "5"}
+		if p.Username != "" {
+			o["username"], o["password"] = p.Username, p.Password
+		}
+		if p.UDP == config.UDPOverTC {
+			o["udp_over_tcp"] = true
+		}
+		if _, err := netip.ParseAddr(p.Host); err != nil {
+			o["domain_resolver"] = tagLocalDNS
+		}
+		outbounds = append(outbounds, o)
+	}
+
+	addresses := []string{"172.19.88.1/30"}
+	if env.hasIPv6 {
+		// Captured even with IPv6 off, so that it is rejected and cannot leak.
+		addresses = append(addresses, "fdfe:dcba:9888::1/126")
+	}
+	route := object{
+		"rules":                   rules,
+		"final":                   final,
+		"auto_detect_interface":   true,
+		"find_process":            true,
+		"default_domain_resolver": tagLocalDNS,
+	}
+	var sets []object
+	for _, tag := range ruleSets(c) {
+		sets = append(sets, object{"type": "local", "tag": tag, "format": "binary", "path": env.ruleSetFile(tag)})
+	}
+	if sets != nil {
+		route["rule_set"] = sets
+	}
+	return compiled{
+		ruleNames: names,
+		options: object{
+			"log": object{"level": c.Settings.LogLevel, "disabled": false},
+			"dns": compileDNS(c),
+			"inbounds": []object{{
+				"type":           "tun",
+				"tag":            "tun",
+				"interface_name": "arash-vpn",
+				"address":        addresses,
+				"auto_route":     true,
+				"strict_route":   true,
+			}},
+			"outbounds": outbounds,
+			"route":     route,
+		},
+	}
+}
+
+// compileDNS resolves names where the connection will go: through the proxy
+// for proxied names, with the normal resolver for direct ones.
+func compileDNS(c *config.Config) object {
+	servers := []object{{"type": "local", "tag": tagLocalDNS}}
+	d, _ := config.ParseDNS(c.Settings.RemoteDNS)
+	for _, p := range usedProxies(c) {
+		s := object{"type": d.Type, "tag": dnsTag(p), "server": d.Host, "server_port": d.Port, "detour": proxyTag(p)}
+		if d.Type == "udp" && p.UDP != config.UDPSocks && p.UDP != config.UDPOverTC {
+			s["type"] = "tcp"
+		}
+		if d.Type == "https" && d.Path != "" {
+			s["path"] = d.Path
+		}
+		if _, err := netip.ParseAddr(d.Host); err != nil {
+			s["domain_resolver"] = tagLocalDNS
+		}
+		servers = append(servers, s)
+	}
+	serverFor := func(action, id string) string {
+		if p, ok := c.FindProxy(id); ok && action == config.ActionProxy {
+			return dnsTag(p)
+		}
+		return tagLocalDNS
+	}
+	var rules []object
+	for _, p := range c.Proxies {
+		if m := domainConditions(p.ServerNames); len(m) > 0 {
+			rules = append(rules, merge(m, object{"action": "route", "server": tagLocalDNS}))
+		}
+	}
+	for _, r := range c.Rules {
+		// Windows looks names up in one shared service, so the app behind a
+		// query is unknown. App rules therefore cannot steer DNS.
+		if !r.Enabled || len(r.Apps) > 0 || r.Action == config.ActionBlock {
+			continue
+		}
+		server := serverFor(r.Action, r.ProxyID)
+		if m := domainConditions(r.Domains); len(m) > 0 {
+			rules = append(rules, merge(m, object{"action": "route", "server": server}))
+		}
+		if _, site := ruleLists(r); len(site) > 0 {
+			rules = append(rules, object{"rule_set": site, "action": "route", "server": server})
+		}
+	}
+	strategy := "ipv4_only"
+	if c.Settings.IPv6 {
+		strategy = "prefer_ipv4"
+	}
+	o := object{
+		"servers":         servers,
+		"final":           serverFor(c.Default.Action, c.Default.ProxyID),
+		"strategy":        strategy,
+		"reverse_mapping": true,
+	}
+	if rules != nil {
+		o["rules"] = rules
+	}
+	return o
+}
