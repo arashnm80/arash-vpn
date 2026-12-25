@@ -21,11 +21,7 @@ The app looks for a new release once a day. When there is one, press **Update no
 
 This works without any setup if this repository is public. While it is private, create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) limited to this repository with **Contents: Read-only**, and enter it under **Settings > GitHub access token**. It is stored as plain text in the settings file.
 
-To publish a new version, push a tag. GitHub Actions tests, builds and releases it:
-
-```bash
-git tag v1.0.1 && git push origin v1.0.1
-```
+To publish a new version, open [the Build workflow](https://github.com/arashnm80/arash-vpn/actions/workflows/build.yml), press **Run workflow** and enter the version number. It is released only if all tests pass.
 
 ## Use it with PattN or v2rayN
 

@@ -310,7 +310,7 @@ func socksUDP(control net.Conn) error {
 				continue
 			}
 			header := bytes.Clone(buf[:n-r.Len()])
-			fmt.Println("udp", target)
+			fmt.Println("udp", target, "session", relay.LocalAddr())
 			relay.WriteToUDP(append(header, "PROXY udp "+target...), from)
 		}
 	}()
@@ -462,14 +462,19 @@ func run(app string, online bool) error {
 	refused("proxy with UDP off blocks UDP", get("AppProxied", "udp", "198.51.100.80:5000"))
 	contains("proxy with UDP off passes TCP", get("AppProxied", "tcp", "198.51.100.80:80"), "PROXY tcp")
 
-	before := strings.Count(socksLog(), "udp associate")
 	call1 := get("AppProxied", "udp", "198.51.100.40:3478,198.51.100.41:19302,wait:198.51.100.40:3478")
 	check("call-like UDP: two peers, 13 s pause", call1, strings.Count(call1, "PROXY udp") == 3)
-	n := strings.Count(socksLog(), "udp associate") - before
-	check("the call kept one proxy session", fmt.Sprint(n), n == 1)
+	sessions := map[string]bool{} // of the call only; Windows sends UDP of its own
+	for _, l := range strings.Split(socksLog(), "\n") {
+		if strings.HasPrefix(l, "udp 198.51.100.4") {
+			_, session, _ := strings.Cut(l, " session ")
+			sessions[session] = true
+		}
+	}
+	check("the call kept one proxy session", fmt.Sprint(len(sessions)), len(sessions) == 1)
 
 	conns, _ := call("GET", "/api/connections")
-	contains("connection list names the app", conns[:min(len(conns), 160)], "AppProxied")
+	check("connection list names the app", "", strings.Contains(conns, "AppProxied"))
 	speed := get("AppProxied", "download", "198.51.100.90:9000")
 	contains("throughput", speed, "512 MB")
 	fmt.Println("     app memory:", memory(vpn.Process.Pid))
