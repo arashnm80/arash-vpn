@@ -102,7 +102,7 @@ func tryToLeak() {
 // adapter. Packets inside the tunnel have the tunnel's address as source.
 func classify(p []byte) string {
 	for _, start := range []int{14, 0} { // with and without an Ethernet header
-		if len(p) < start+40 {
+		if len(p) < start+24 { // an IPv4 header and the ports
 			continue
 		}
 		ip := p[start:]
@@ -116,7 +116,7 @@ func classify(p []byte) string {
 			if ip[9] != 6 && ip[9] != 17 {
 				return ""
 			}
-		case ip[0]>>4 == 6 && (start == 0 || p[12] == 0x86 && p[13] == 0xdd):
+		case ip[0]>>4 == 6 && len(ip) >= 44 && (start == 0 || p[12] == 0x86 && p[13] == 0xdd):
 			src, _ = netip.AddrFromSlice(ip[8:24])
 			dst, _ = netip.AddrFromSlice(ip[24:40])
 			body = ip[40:]
