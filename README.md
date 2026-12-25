@@ -58,11 +58,34 @@ A connection takes the first rule that matches, from top to bottom. Within a rul
 
 Country and `geosite:` lists come from [sing-geoip](https://github.com/SagerNet/sing-geoip) and [sing-geosite](https://github.com/SagerNet/sing-geosite). They are downloaded when a rule first needs them, through your proxy if possible, and refreshed weekly.
 
+## Block traffic when the VPN is off
+
+This setting (a kill switch) stops traffic from leaving outside the tunnel while the app reconnects, updates, crashes or is closed, and after Windows restarts. It is off at first.
+
+While it is on and the tunnel is off, only these get through: Arash VPN, the local program that provides your proxy, DHCP, IPv6 neighbour discovery, and your local network if **Keep the local network direct** is on. DNS to devices in the local network is blocked, because a router would pass the names on. Apps with a **Direct** rule are blocked too until you connect.
+
+- **Before you turn it on**, enter your server under **Server names used by the proxy program** if it is reached by name. Those names, and no others, can then still be looked up while Arash VPN is running.
+- **Turn on Start when I sign in and Connect at start** as well, or you will have no internet after a restart until you open the app.
+- **Disconnect and Quit keep blocking.** To use the internet without the tunnel, press **Stop blocking** in the window or **Stop blocking traffic** in the tray menu. Do this before you delete the app.
+- **Limits.** Programs inside WSL 2 and virtual machines have their own network path, which these filters may not cover.
+
+If the app does not start, open PowerShell with **Run as administrator** and run this, with the path to your copy:
+
+```powershell
+C:\ArashVPN\arash-vpn.exe --unblock
+```
+
+If the app is gone or damaged, this script does the same without it:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:APPDATA\ArashVPN\unblock.ps1"
+```
+
 ## Good to know
 
 - **DNS.** Windows looks names up in one shared service, so a lookup cannot be tied to an app. Lookups go through the proxy when **Everything else** does, and through your normal DNS when it is **Direct**. Rules with domains and no apps override that for their domains.
 - **Encrypted names.** Domains are recognised from DNS, TLS, HTTP and QUIC. A browser that uses its own encrypted DNS together with Encrypted Client Hello can hide them; app, IP and country rules still work.
-- **If the proxy stops** while you are connected, proxied traffic fails; it does not fall back to your normal connection. If you quit the app, traffic goes direct again.
+- **If the proxy stops** while you are connected, proxied traffic fails; it does not fall back to your normal connection. If you quit the app, traffic goes direct again, unless you turn on **Block traffic when the VPN is off**.
 - **Ping** does not go through SOCKS5, which only carries TCP and UDP.
 - **Applying changed rules** reconnects, so running downloads and calls are interrupted.
 
@@ -80,6 +103,7 @@ GOOS=windows CGO_ENABLED=0 go build -tags with_gvisor -trimpath -ldflags "-s -w 
 | --- | --- |
 | `internal/config` | settings, validation, rule syntax |
 | `internal/engine` | turns settings into engine options, runs the tunnel |
+| `internal/killswitch` | Windows filters that block traffic outside the tunnel |
 | `internal/platform` | Windows calls: processes, start at sign-in, system proxy |
 | `internal/server` | local control API and the window |
 | `internal/desktop` | notification-area icon |

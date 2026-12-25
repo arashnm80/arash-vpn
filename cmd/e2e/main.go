@@ -9,6 +9,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +38,9 @@ func main() {
 		case "socks":
 			serveSocks(os.Args[2])
 			return
+		case "leak":
+			tryToLeak()
+			return
 		case "get":
 			if err := client(os.Args[2:]); err != nil {
 				fmt.Println("FAIL", err)
@@ -43,10 +48,16 @@ func main() {
 			return
 		}
 	}
+	rounds := flag.Int("rounds", 1, "how often to repeat the parts of -killswitch that look for leaks")
+	killSwitch := flag.Bool("killswitch", false, "test that nothing leaves outside the tunnel (Windows only)")
 	app := flag.String("app", "", "arash-vpn executable")
 	online := flag.Bool("online", false, "also test against the real internet")
 	flag.Parse()
-	if err := run(*app, *online); err != nil {
+	test := func() error { return run(*app, *online) }
+	if *killSwitch {
+		test = func() error { return runKillSwitch(*app, *rounds) }
+	}
+	if err := test(); err != nil {
 		fmt.Println("E2E FAILED:", err)
 		os.Exit(1)
 	}
@@ -87,13 +98,19 @@ func client(a []string) error {
 		fmt.Print(string(buf[:n]))
 	case "udp":
 		// Like a call: one socket, several peers, and quiet moments.
-		conn, err := net.ListenUDP("udp4", nil)
+		var local *net.UDPAddr
+		if port, rest, ok := strings.Cut(target, "@"); ok {
+			n, _ := strconv.Atoi(port)
+			local, target = &net.UDPAddr{Port: n}, rest
+		}
+		conn, err := net.ListenUDP("udp4", local)
 		if err != nil {
 			return err
 		}
 		defer conn.Close()
 		buf := make([]byte, 2048)
 		for i, t := range strings.Split(target, ",") {
+			t, quiet := strings.CutPrefix(t, "send:")
 			pause := time.Duration(0)
 			if rest, ok := strings.CutPrefix(t, "wait:"); ok {
 				t, pause = rest, 13*time.Second
@@ -102,6 +119,11 @@ func client(a []string) error {
 			addr, err := net.ResolveUDPAddr("udp4", t)
 			if err != nil {
 				return err
+			}
+			if quiet {
+				conn.WriteToUDP([]byte("ping"), addr)
+				time.Sleep(200 * time.Millisecond) // the sender must be known before it is gone
+				continue
 			}
 			var n int
 			for range 3 {
@@ -129,6 +151,14 @@ func client(a []string) error {
 		defer conn.Close()
 		n, _ := io.Copy(io.Discard, conn)
 		fmt.Printf("%d MB at %.0f Mbit/s\n", n>>20, float64(n)*8/1e6/time.Since(start).Seconds())
+	case "lookup":
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		addrs, err := net.DefaultResolver.LookupHost(ctx, target)
+		if err != nil {
+			return err
+		}
+		fmt.Println("FOUND", addrs)
 	case "http":
 		resp, err := (&http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{}}).Get(target)
 		if err != nil {
@@ -472,6 +502,11 @@ func run(app string, online bool) error {
 		}
 	}
 	check("the call kept one proxy session", fmt.Sprint(len(sessions)), len(sessions) == 1)
+
+	contains("a port that was direct to the LAN is not for the internet", get("AppProxied", "udp", "send:10.254.254.254:9,198.51.100.42:5000"), "PROXY udp 198.51.100.42:5000")
+	get("AppDirect", "udp", "45678@send:198.51.100.43:5000,send:198.51.100.44:5000")
+	contains("nor is a direct app's port for the next app", get("AppProxied", "udp", "45678@198.51.100.43:5000"), "PROXY udp 198.51.100.43:5000")
+	check("the direct app stayed direct", "", !strings.Contains(socksLog(), "udp 198.51.100.44"))
 
 	conns, _ := call("GET", "/api/connections")
 	check("connection list names the app", "", strings.Contains(conns, "AppProxied"))

@@ -72,6 +72,8 @@ type Settings struct {
 	AutoConnect bool   `json:"autoConnect"`
 	LogLevel    string `json:"logLevel"`
 	CheckUpdate bool   `json:"checkUpdate"`
+	// KillSwitch blocks traffic that is not in the tunnel, also when the app is closed.
+	KillSwitch  bool   `json:"killSwitch"`
 	UpdateToken string `json:"updateToken,omitempty"` // GitHub token, for a private repository
 }
 

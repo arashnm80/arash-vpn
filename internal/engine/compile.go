@@ -19,11 +19,21 @@ const (
 func proxyTag(p config.Proxy) string { return "proxy-" + p.ID }
 func dnsTag(p config.Proxy) string   { return "dns-" + p.ID }
 
+const (
+	tunnelIPv4 = "172.19.88.1/30"
+	tunnelIPv6 = "fdfe:dcba:9888::1/126"
+)
+
+// TunnelPrefixes are the address ranges of the tunnel adapter.
+func TunnelPrefixes() []netip.Prefix {
+	return []netip.Prefix{netip.MustParsePrefix(tunnelIPv4).Masked(), netip.MustParsePrefix(tunnelIPv6).Masked()}
+}
+
 // environment is what compile needs to know about this computer.
 type environment struct {
-	// bypassPaths are executables that must never be tunnelled: this program,
-	// and the local program that provides the SOCKS proxy (tunnelling it
-	// would send the proxy's own traffic back into the proxy).
+	ownPaths []string // this program
+	// bypassPaths are the local programs that provide the SOCKS proxies.
+	// Tunnelling them would send a proxy's own traffic back into it.
 	bypassPaths []string
 	hasIPv6     bool
 	ruleSetFile func(tag string) string
@@ -68,8 +78,8 @@ func ruleLists(r config.Rule) (ip, site []string) {
 	return ip, site
 }
 
-// usedProxies returns the proxies that traffic can actually reach.
-func usedProxies(c *config.Config) []config.Proxy {
+// UsedProxies returns the proxies that traffic can actually reach.
+func UsedProxies(c *config.Config) []config.Proxy {
 	used := map[string]bool{}
 	mark := func(action, id string) {
 		if p, ok := c.FindProxy(id); ok && action == config.ActionProxy {
@@ -233,6 +243,12 @@ func compile(c *config.Config, env environment) compiled {
 		}
 	}
 
+	if len(env.ownPaths) > 0 {
+		// TCP only. The sender of a UDP packet is found by its port, which this
+		// program may have been given a moment after another app let go of it;
+		// that app's packet would then leave outside the tunnel.
+		add("Arash VPN", object{"process_path_regex": exactPaths(env.ownPaths), "network": "tcp", "action": "route", "outbound": tagDirect})
+	}
 	if len(env.bypassPaths) > 0 {
 		add("Proxy program", object{"process_path_regex": exactPaths(env.bypassPaths), "action": "route", "outbound": tagDirect})
 	}
@@ -296,10 +312,10 @@ func compile(c *config.Config, env environment) compiled {
 		outbounds = append(outbounds, o)
 	}
 
-	addresses := []string{"172.19.88.1/30"}
+	addresses := []string{tunnelIPv4}
 	if env.hasIPv6 {
 		// Captured even with IPv6 off, so that it is rejected and cannot leak.
-		addresses = append(addresses, "fdfe:dcba:9888::1/126")
+		addresses = append(addresses, tunnelIPv6)
 	}
 	route := object{
 		"rules":                   rules,
@@ -339,7 +355,7 @@ func compile(c *config.Config, env environment) compiled {
 func compileDNS(c *config.Config) object {
 	servers := []object{{"type": "local", "tag": tagLocalDNS}}
 	d, _ := config.ParseDNS(c.Settings.RemoteDNS)
-	for _, p := range usedProxies(c) {
+	for _, p := range UsedProxies(c) {
 		s := object{"type": d.Type, "tag": dnsTag(p), "server": d.Host, "server_port": d.Port, "detour": proxyTag(p)}
 		if d.Type == "udp" && p.UDP != config.UDPSocks && p.UDP != config.UDPOverTC {
 			s["type"] = "tcp"

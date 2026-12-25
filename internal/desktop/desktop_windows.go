@@ -26,12 +26,14 @@ func Run(s *server.Server) {
 		systray.SetOnTapped(open)
 		show := systray.AddMenuItem("Open", "")
 		toggle := systray.AddMenuItem("Connect", "")
+		allow := systray.AddMenuItem("Stop blocking traffic", "")
+		allow.Hide()
 		systray.AddSeparator()
 		update := systray.AddMenuItem("Update", "")
 		update.Hide()
 		quit := systray.AddMenuItem("Quit", "")
 		go func() {
-			last, offered := engine.StatusOff, ""
+			last, offered, blocking := engine.StatusOff, "", false
 			tick := time.NewTicker(time.Second)
 			defer tick.Stop()
 			for {
@@ -54,8 +56,18 @@ func Run(s *server.Server) {
 							open() // the window shows what went wrong
 						}
 					}()
+				case <-allow.ClickedCh:
+					go func() {
+						if s.AllowTraffic() != nil {
+							open() // the window shows what went wrong
+						}
+					}()
 				case <-quit.ClickedCh:
-					s.RequestQuit()
+					go func() { // the question must not hold up the icon
+						if !s.Blocking() || platform.Confirm("Traffic stays blocked after you quit, until Arash VPN connects again.\n\nTo use the internet without it, press Cancel and choose \"Stop blocking traffic\" first.") {
+							s.RequestQuit()
+						}
+					}()
 				case <-s.Quit:
 					systray.Quit()
 					return
@@ -70,8 +82,16 @@ func Run(s *server.Server) {
 						update.Show()
 					}
 				}
-				if now := s.Engine.State().Status; now != last {
-					last = now
+				now, block := s.Engine.State().Status, s.Blocking()
+				if block != blocking {
+					if block {
+						allow.Show()
+					} else {
+						allow.Hide()
+					}
+				}
+				if now != last || block != blocking {
+					last, blocking = now, block
 					switch now {
 					case engine.StatusOn:
 						systray.SetIcon(iconOn)
@@ -82,7 +102,11 @@ func Run(s *server.Server) {
 						systray.SetIcon(iconOff)
 						toggle.SetTitle("Connect")
 					}
-					systray.SetTooltip("Arash VPN: " + now)
+					tip := "Arash VPN: " + now
+					if block && now != engine.StatusOn {
+						tip += ", traffic is blocked"
+					}
+					systray.SetTooltip(tip)
 				}
 			}
 		}()

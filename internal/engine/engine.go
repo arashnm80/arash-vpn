@@ -146,7 +146,7 @@ func (e *Engine) Start(c *config.Config) error {
 }
 
 func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.Config) (*session, error) {
-	used := usedProxies(c)
+	used := UsedProxies(c)
 	if len(used) == 0 && (c.Default.Action == config.ActionProxy || len(c.Proxies) == 0) {
 		return nil, errors.New("add a SOCKS5 proxy first")
 	}
@@ -178,6 +178,12 @@ func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.
 	// app has no use for, such as a cache database.
 	service.FromContext[log.Factory](ctx).AttachPlatformWriter(e.Logs)
 	router := service.FromContext[adapter.Router](ctx)
+	guard, err := newDirectGuard(ctx, router, service.FromContext[adapter.OutboundManager](ctx), service.FromContext[adapter.DNSRouter](ctx))
+	if err != nil {
+		b.Close()
+		return nil, fmt.Errorf("prepare the tunnel: %w", err)
+	}
+	router.AppendTracker(guard)
 	traffic := trafficcontrol.NewManager()
 	router.AppendTracker(traffic)
 	// The new setup is known to be valid, so the old tunnel can go now.
@@ -210,15 +216,7 @@ func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.
 // inspect checks that the proxies answer and finds out which local programs
 // must stay outside the tunnel.
 func (e *Engine) inspect(ctx context.Context, proxies []config.Proxy) (environment, error) {
-	env := environment{hasIPv6: hasIPv6(), ruleSetFile: e.geo.path}
-	if self, err := os.Executable(); err == nil {
-		// Windows reports the path a program was started with, which can be
-		// a short (8.3) or linked one, so both spellings are needed.
-		env.bypassPaths = append(env.bypassPaths, self)
-		if real, err := filepath.EvalSymlinks(self); err == nil && real != self {
-			env.bypassPaths = append(env.bypassPaths, real)
-		}
-	}
+	env := environment{hasIPv6: hasIPv6(), ruleSetFile: e.geo.path, ownPaths: OwnPaths()}
 	for _, p := range proxies {
 		dialer := net.Dialer{Timeout: 8 * time.Second}
 		conn, err := dialer.DialContext(ctx, "tcp", p.Address())
@@ -239,6 +237,19 @@ func (e *Engine) inspect(ctx context.Context, proxies []config.Proxy) (environme
 		env.bypassPaths = append(env.bypassPaths, path)
 	}
 	return env, nil
+}
+
+// OwnPaths returns the ways Windows may report this program's path: as it was
+// started, which can be a short (8.3) or linked path, and the real one.
+func OwnPaths() []string {
+	self, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	if real, err := filepath.EvalSymlinks(self); err == nil && real != self {
+		return []string{self, real}
+	}
+	return []string{self}
 }
 
 func exactPaths(paths []string) []string {

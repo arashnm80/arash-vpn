@@ -113,8 +113,10 @@ function renderStatus() {
   $('#status-title').textContent = {
     on: 'Connected', connecting: 'Connecting', off: state.waiting ? 'Waiting for the proxy' : 'Not connected', gone: 'Not running',
   }[state.status] || ''
+  const guard = state.killSwitch || {}
   $('#status-detail').textContent = on
     ? `${size(rates.down)}/s down, ${size(rates.up)}/s up, ${size(state.download + state.upload)} in total`
+    : guard.active ? 'Internet traffic is blocked until you connect'
     : trying ? 'Your traffic is not in the tunnel yet' : state.status === 'off' ? 'Apps use your normal internet' : ''
   const power = $('#power')
   power.textContent = on ? 'Disconnect' : trying ? 'Cancel' : 'Connect'
@@ -130,6 +132,10 @@ function renderStatus() {
     h('span', {}, u.error ? 'The update failed: ' + u.error : `Version ${u.latest.slice(1)} is available. Updating takes a moment and reconnects.`),
     h('button', { className: 'button', onclick: installUpdate }, u.error ? 'Try again' : 'Update now')))
   if (state.error) notices.push(h('div', { className: 'notice bad' }, h('span', {}, upperFirst(state.error))))
+  if (guard.error) notices.push(h('div', { className: 'notice bad' }, h('span', {}, 'Blocking traffic outside the tunnel: ' + guard.error)))
+  if (guard.active && !on) notices.push(h('div', { className: 'notice bad' },
+    h('span', {}, 'Traffic is blocked while the tunnel is off. That includes apps with a Direct rule, and it stays so after you quit.'),
+    h('button', { className: 'button', onclick: allowTraffic }, 'Stop blocking')))
   if (state.pending) notices.push(h('div', { className: 'notice' },
     h('span', {}, 'Your changes are saved but not in use yet. Applying them reconnects, which restarts open downloads and calls.'),
     h('button', { className: 'button', onclick: connect, disabled: busy }, 'Apply changes')))
@@ -140,6 +146,16 @@ function renderStatus() {
     $('#notices').dataset.text = text
     $('#notices').replaceChildren(...notices)
   }
+}
+
+async function allowTraffic() {
+  try {
+    await api('POST', 'unblock')
+    toast('Traffic is no longer blocked')
+  } catch (e) { toast(upperFirst(e.message)) }
+  config = await api('GET', 'config')
+  await refresh()
+  if (tab === 'settings') render()
 }
 
 let installing = false
@@ -466,7 +482,7 @@ function editProxy(index) {
 
 // ---- settings ----
 function viewSettings() {
-  const s = config.settings
+  const s = config.settings, guard = state.killSwitch || {}
   const set = (title, hint, control) => h('div', { className: 'set' }, h('div', {}, h('b', {}, title), h('span', { className: 'hint' }, hint)), control)
   const toggle = (k, label) => h('input', { type: 'checkbox', className: 'switch', checked: s[k], 'aria-label': label, onchange: e => saveOrToast(c => { c.settings[k] = e.target.checked }) })
   const level = h('select', { 'aria-label': 'Log detail', onchange: e => saveOrToast(c => { c.settings.logLevel = e.target.value }) },
@@ -481,6 +497,12 @@ function viewSettings() {
       },
     })),
     set('Connect at start', 'Keeps trying until the proxy answers.', toggle('autoConnect', 'Connect at start')),
+    set('Block traffic when the VPN is off', guard.supported
+      ? 'Nothing leaves outside the tunnel while it reconnects, updates, crashes or is off. This lasts after you quit and after a restart, for apps with a Direct rule too. If your proxy’s server is reached by name, enter that name under Proxies first.'
+      : 'Only available on Windows.', h('input', {
+      type: 'checkbox', className: 'switch', checked: s.killSwitch, disabled: !guard.supported, 'aria-label': 'Block traffic when the VPN is off',
+      onchange: e => save(c => { c.settings.killSwitch = e.target.checked }).catch(err => toast(upperFirst(err.message))).finally(async () => { await refresh(); render() }),
+    })),
     set('Keep the local network direct', 'Printers, routers and other devices at home stay reachable.', toggle('bypassLan', 'Keep the local network direct')),
     set('Use IPv6', 'Leave off unless your proxy can reach IPv6 addresses. While off, IPv6 is blocked so that it cannot go around the tunnel.', toggle('ipv6', 'Use IPv6')),
     set('DNS server', 'Looks up names through the proxy. Domains with a Direct rule use your normal DNS.', h('input', {
@@ -490,7 +512,9 @@ function viewSettings() {
     set('GitHub access token', 'Only needed while the app’s GitHub repository is private. Use a fine-grained token that can only read this repository’s contents.', h('input', {
       type: 'password', value: s.updateToken || '', autocomplete: 'off', 'aria-label': 'GitHub access token', onchange: e => saveOrToast(c => { c.settings.updateToken = e.target.value }, 'Token saved') })),
     set('Look for a new version now', 'If there is one, a button to install it appears at the top.', h('button', { className: 'button', onclick: checkUpdate }, 'Check now')),
-    set('Quit', 'Disconnects and closes the app.', h('button', { className: 'button danger', onclick: async () => { await api('POST', 'quit').catch(() => {}); refresh() } }, 'Quit Arash VPN')))]
+    set('Quit', guard.active ? 'Disconnects and closes the app. Traffic stays blocked.' : 'Disconnects and closes the app.', h('button', { className: 'button danger', onclick: async () => {
+      if (guard.active && !confirm('Traffic stays blocked after you quit, until Arash VPN connects again. To use the internet without it, press Cancel and turn off “Block traffic when the VPN is off” first.')) return
+      await api('POST', 'quit').catch(() => {}); refresh() } }, 'Quit Arash VPN')))]
 }
 
 // ---- log ----
