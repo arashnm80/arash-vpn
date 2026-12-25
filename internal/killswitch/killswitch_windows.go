@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -170,7 +172,15 @@ func Enable(o Options) error {
 	}
 	var ids []string
 	seen := map[string]bool{}
+	apps := slices.Clone(o.Apps)
 	for _, path := range o.Apps {
+		// Windows checks a program by the path it was started with, which can
+		// be a short (8.3) or linked one.
+		if real, err := filepath.EvalSymlinks(path); err == nil && real != path {
+			apps = append(apps, real)
+		}
+	}
+	for _, path := range apps {
 		id, err := wf.AppID(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue // for example a proxy program that was removed

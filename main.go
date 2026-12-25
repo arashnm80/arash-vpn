@@ -12,6 +12,7 @@ import (
 
 	"github.com/arashnm80/arash-vpn/internal/config"
 	"github.com/arashnm80/arash-vpn/internal/desktop"
+	"github.com/arashnm80/arash-vpn/internal/engine"
 	"github.com/arashnm80/arash-vpn/internal/killswitch"
 	"github.com/arashnm80/arash-vpn/internal/platform"
 	"github.com/arashnm80/arash-vpn/internal/server"
@@ -28,6 +29,9 @@ func main() {
 	resume := flag.Bool("resume", false, "continue after an update (used by the app itself)")
 	unblock := flag.Bool("unblock", false, "let traffic through again that the app is blocking, and turn that setting off")
 	flag.Parse()
+	if own := engine.OwnPaths(); len(own) > 0 {
+		os.Args[0] = own[len(own)-1] // the engine opens Windows' firewall for this path, which has to be the full one
+	}
 	if *showVersion {
 		fmt.Println(version)
 		return

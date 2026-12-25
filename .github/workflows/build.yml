@@ -65,6 +65,9 @@ jobs:
           path: dist/arash-vpn.exe
           retention-days: 30
   killswitch:
+    strategy: # TEMP
+      fail-fast: false # TEMP
+      matrix: {n: [1, 2, 3, 4]} # TEMP
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -80,8 +83,8 @@ jobs:
           go build -tags with_gvisor -trimpath -ldflags "-s -w -checklinkname=0 -H=windowsgui" -o dist/arash-vpn.exe .
           go build -o e2e.exe ./cmd/e2e
       - name: Nothing leaves outside the tunnel
-        timeout-minutes: 7
-        run: ./e2e.exe -killswitch -app dist/arash-vpn.exe > killswitch.log 2>&1 # GitHub is out of reach meanwhile
+        timeout-minutes: 12
+        run: ./e2e.exe -killswitch -rounds 5 -app dist/arash-vpn.exe > killswitch.log 2>&1 # GitHub is out of reach meanwhile
       - name: Remove the traffic filters
         if: always()
         shell: powershell

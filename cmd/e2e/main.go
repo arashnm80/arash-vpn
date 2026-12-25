@@ -47,13 +47,14 @@ func main() {
 			return
 		}
 	}
+	rounds := flag.Int("rounds", 1, "how often to repeat the parts of -killswitch that look for leaks")
 	killSwitch := flag.Bool("killswitch", false, "test that nothing leaves outside the tunnel (Windows only)")
 	app := flag.String("app", "", "arash-vpn executable")
 	online := flag.Bool("online", false, "also test against the real internet")
 	flag.Parse()
 	test := func() error { return run(*app, *online) }
 	if *killSwitch {
-		test = func() error { return runKillSwitch(*app) }
+		test = func() error { return runKillSwitch(*app, *rounds) }
 	}
 	if err := test(); err != nil {
 		fmt.Println("E2E FAILED:", err)

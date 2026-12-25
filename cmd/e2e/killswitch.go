@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -153,8 +154,8 @@ func classify(p []byte) string {
 }
 
 // readPcapng counts the test traffic in a capture.
-func readPcapng(data []byte) map[string]int {
-	shown := map[string]int{}
+func readPcapng(data []byte) (map[string]int, []string) {
+	var details []string
 	le := binary.LittleEndian
 	seen := map[string]int{}
 	for len(data) >= 12 {
@@ -166,16 +167,15 @@ func readPcapng(data []byte) map[string]int {
 			if n := le.Uint32(data[20:]); 28+n <= size {
 				if what := classify(data[28 : 28+n]); what != "" {
 					seen[what]++
-					if shown[what]++; shown[what] <= 2 && what != "local network" {
-						p := data[28:]
-						fmt.Printf("     %-16s component %d: %x\n", what, le.Uint32(data[8:]), p[:min(n, 64)])
+					if seen[what] <= 4 {
+						details = append(details, fmt.Sprintf("%s: %x", what, data[28:28+min(n, 80)]))
 					}
 				}
 			}
 		}
 		data = data[size:]
 	}
-	return seen
+	return seen, details
 }
 
 func command(name string, args ...string) (string, error) {
@@ -186,7 +186,7 @@ func command(name string, args ...string) (string, error) {
 	return string(out), err
 }
 
-func runKillSwitch(app string) error {
+func runKillSwitch(app string, rounds int) error {
 	if runtime.GOOS != "windows" {
 		return errors.New("this test needs Windows")
 	}
@@ -195,10 +195,6 @@ func runKillSwitch(app string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	// Windows' firewall does not match programs by their short (8.3) path.
-	if tmp, err = filepath.EvalSymlinks(tmp); err != nil {
-		return err
-	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -275,7 +271,7 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		"proxies":  []any{map[string]any{"id": "p", "name": "Test", "host": "127.0.0.1", "port": 18080, "udp": "socks5", "serverNames": []string{lookedUp}}},
 		"rules":    []any{map[string]any{"id": "1", "enabled": true, "name": "direct site", "domains": []string{"github.com"}, "action": "direct"}},
 		"default":  map[string]any{"action": "proxy"},
-		"settings": map[string]any{"bypassLan": true, "remoteDns": "tcp://198.51.100.53", "logLevel": "warn"},
+		"settings": map[string]any{"bypassLan": true, "remoteDns": "tcp://198.51.100.53", "logLevel": "info"},
 	}
 	data, _ := json.Marshal(cfg)
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), data, 0o600); err != nil {
@@ -301,10 +297,15 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		}
 		return string(b), nil
 	}
+	vpnLog, err := os.Create(filepath.Join(tmp, "vpn.log"))
+	if err != nil {
+		return err
+	}
+	defer vpnLog.Close()
 	var vpn *exec.Cmd
 	startVPN := func(args ...string) error {
 		vpn = exec.Command(vpnExe, append([]string{"--headless", "--dir", dir}, args...)...)
-		vpn.Stdout, vpn.Stderr = os.Stdout, os.Stderr
+		vpn.Stdout, vpn.Stderr = vpnLog, vpnLog
 		if err := vpn.Start(); err != nil {
 			return err
 		}
@@ -349,6 +350,7 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	}
 	defer command("pktmon", "stop")
 	n := 0
+	var packets []string // of the last recording
 	record := func(f func() error) (map[string]int, error) {
 		n++
 		etl, pcap := filepath.Join(tmp, fmt.Sprintf("%d.etl", n)), filepath.Join(tmp, fmt.Sprintf("%d.pcapng", n))
@@ -367,7 +369,9 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 			return nil, err
 		}
 		data, err := os.ReadFile(pcap)
-		return readPcapng(data), err
+		seen, details := readPcapng(data)
+		packets = details
+		return seen, err
 	}
 	leaks := []string{"TCP", "UDP", "DNS", "DNS to a router", "IPv6"}
 	protected := func(name string, f func() error) error {
@@ -377,6 +381,26 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		}
 		clean := !slices.ContainsFunc(leaks, func(l string) bool { return seen[l] > 0 })
 		check("nothing leaks: "+name, clean, seen)
+		if !clean {
+			for _, p := range packets {
+				kind, raw, _ := strings.Cut(p, ": ")
+				if !slices.Contains(leaks, kind) {
+					continue
+				}
+				fmt.Println("     " + p)
+				b, _ := hex.DecodeString(raw)
+				if len(b) > 36 && b[12] == 8 { // what the app did with this port
+					port := fmt.Sprintf(":%d", binary.BigEndian.Uint16(b[34:]))
+					log, _ := os.ReadFile(vpnLog.Name())
+					lines := strings.Split(string(log), "\n")
+					for i, l := range lines {
+						if strings.Contains(l, port) {
+							fmt.Println("       ", strings.Join(lines[max(0, i-2):min(len(lines), i+5)], "\n        "))
+						}
+					}
+				}
+			}
+		}
 		check("  and the recording worked", seen["allowed program"] > 0, "")
 		return nil
 	}
@@ -450,6 +474,14 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	out = get(leakExe, "http", "https://github.com/robots.txt")
 	check("a site with a Direct rule works", strings.Contains(out, "HTTP 200"), out)
 
+	replaceable := func() error { // the app deletes this once the old version has ended
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
+			if _, err := os.Stat(vpnExe + ".old"); errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+		}
+		return errors.New("the old version was left behind")
+	}
 	steps := []struct {
 		name string
 		f    func() error
@@ -466,7 +498,7 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		}},
 		{"update", func() error {
 			// What the updater does: swap the file, end, start with --resume.
-			if err := errors.Join(os.Rename(vpnExe, vpnExe+".old"), func() error { _, err := copyTo(app, "arash-vpn.exe"); return err }()); err != nil {
+			if err := errors.Join(replaceable(), os.Rename(vpnExe, vpnExe+".old"), func() error { _, err := copyTo(app, "arash-vpn.exe"); return err }()); err != nil {
 				return err
 			}
 			if err := quit(); err != nil {
@@ -506,12 +538,21 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 			return startSocks()
 		}},
 	}
-	for _, s := range steps {
-		if err := protected(s.name, s.f); err != nil {
-			return err
+	for round := range rounds {
+		if round > 0 {
+			fmt.Println("round", round+1)
+			if err := connect(); err != nil {
+				return err
+			}
+			time.Sleep(time.Second)
 		}
-		if s.name != "disconnected, and connecting fails" {
-			works("after: " + s.name)
+		for _, s := range steps {
+			if err := protected(s.name, s.f); err != nil {
+				return err
+			}
+			if s.name != "disconnected, and connecting fails" {
+				works("after: " + s.name)
+			}
 		}
 	}
 
@@ -543,12 +584,34 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	}); err != nil {
 		return err
 	}
-	policy := func() string { // the filters Windows applies while it starts
-		out, _ := command("netsh", "wfp", "show", "boottimepolicy", "file=-")
-		return out
+	filters := func() (persistent, boot int) { // as Windows lists them
+		file := filepath.Join(tmp, "filters.xml")
+		os.Remove(file)
+		out, err := command("netsh", "wfp", "show", "filters", "file="+file, "verbose=on")
+		data, _ := os.ReadFile(file)
+		if err != nil || len(data) == 0 {
+			fmt.Println("     netsh:", out, err)
+			return -1, -1
+		}
+		for _, item := range strings.Split(string(data), "<filterKey>") {
+			if strings.Contains(item, "Arash VPN: everything else") {
+				if strings.Contains(item, "FWPM_FILTER_FLAG_PERSISTENT") {
+					persistent++
+				}
+				if strings.Contains(item, "FWPM_FILTER_FLAG_BOOTTIME") {
+					boot++
+				}
+			}
+		}
+		return persistent, boot
 	}
-	boot := strings.Count(policy(), "Arash VPN: everything else")
-	check("Windows blocks from its start, in 4 layers", boot >= 4, boot)
+	kept, _ := filters()
+	check("the filters are kept across restarts, in 4 layers", kept == 4, kept)
+	file := filepath.Join(tmp, "boot.xml")
+	out, err = command("netsh", "wfp", "show", "boottimepolicy", "file="+file)
+	bootPolicy, _ := os.ReadFile(file)
+	boot := bytes.Count(bootPolicy, []byte("Arash VPN: everything else"))
+	check("and block while Windows starts, in 4 layers", boot == 4, fmt.Sprintf("%d %v %d bytes %s %.300s", boot, err, len(bootPolicy), out, bootPolicy))
 
 	online := func(name string) {
 		var out string
@@ -563,7 +626,8 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		return fmt.Errorf("--unblock: %w %s", err, out)
 	}
 	online("--unblock brings the internet back")
-	check("no filter is left", !strings.Contains(policy(), "Arash VPN"), "")
+	kept, boot = filters()
+	check("no filter is left", kept == 0 && boot == 0, "")
 
 	// The recovery script, which does not need the app.
 	if err := startVPN(); err != nil {
@@ -590,7 +654,8 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		return err
 	}
 	online("turning the setting off brings the internet back")
-	check("no filter is left", !strings.Contains(policy(), "Arash VPN"), "")
+	kept, boot = filters()
+	check("no filter is left", kept == 0 && boot == 0, "")
 	rule, _ := command("reg", "query", `HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig`)
 	check("no DNS rule is left", !strings.Contains(rule, "5f0c1003"), "")
 	if failed > 0 {

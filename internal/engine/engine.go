@@ -210,7 +210,7 @@ func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.
 // inspect checks that the proxies answer and finds out which local programs
 // must stay outside the tunnel.
 func (e *Engine) inspect(ctx context.Context, proxies []config.Proxy) (environment, error) {
-	env := environment{hasIPv6: hasIPv6(), ruleSetFile: e.geo.path, bypassPaths: OwnPaths()}
+	env := environment{hasIPv6: hasIPv6(), ruleSetFile: e.geo.path, ownPaths: OwnPaths()}
 	for _, p := range proxies {
 		dialer := net.Dialer{Timeout: 8 * time.Second}
 		conn, err := dialer.DialContext(ctx, "tcp", p.Address())

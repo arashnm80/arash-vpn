@@ -31,9 +31,9 @@ func TunnelPrefixes() []netip.Prefix {
 
 // environment is what compile needs to know about this computer.
 type environment struct {
-	// bypassPaths are executables that must never be tunnelled: this program,
-	// and the local program that provides the SOCKS proxy (tunnelling it
-	// would send the proxy's own traffic back into the proxy).
+	ownPaths []string // this program
+	// bypassPaths are the local programs that provide the SOCKS proxies.
+	// Tunnelling them would send a proxy's own traffic back into it.
 	bypassPaths []string
 	hasIPv6     bool
 	ruleSetFile func(tag string) string
@@ -243,6 +243,12 @@ func compile(c *config.Config, env environment) compiled {
 		}
 	}
 
+	if len(env.ownPaths) > 0 {
+		// TCP only. The sender of a UDP packet is found by its port, which this
+		// program may have been given a moment after another app let go of it;
+		// that app's packet would then leave outside the tunnel.
+		add("Arash VPN", object{"process_path_regex": exactPaths(env.ownPaths), "network": "tcp", "action": "route", "outbound": tagDirect})
+	}
 	if len(env.bypassPaths) > 0 {
 		add("Proxy program", object{"process_path_regex": exactPaths(env.bypassPaths), "action": "route", "outbound": tagDirect})
 	}
