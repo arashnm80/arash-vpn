@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -97,13 +98,19 @@ func client(a []string) error {
 		fmt.Print(string(buf[:n]))
 	case "udp":
 		// Like a call: one socket, several peers, and quiet moments.
-		conn, err := net.ListenUDP("udp4", nil)
+		var local *net.UDPAddr
+		if port, rest, ok := strings.Cut(target, "@"); ok {
+			n, _ := strconv.Atoi(port)
+			local, target = &net.UDPAddr{Port: n}, rest
+		}
+		conn, err := net.ListenUDP("udp4", local)
 		if err != nil {
 			return err
 		}
 		defer conn.Close()
 		buf := make([]byte, 2048)
 		for i, t := range strings.Split(target, ",") {
+			t, quiet := strings.CutPrefix(t, "send:")
 			pause := time.Duration(0)
 			if rest, ok := strings.CutPrefix(t, "wait:"); ok {
 				t, pause = rest, 13*time.Second
@@ -112,6 +119,11 @@ func client(a []string) error {
 			addr, err := net.ResolveUDPAddr("udp4", t)
 			if err != nil {
 				return err
+			}
+			if quiet {
+				conn.WriteToUDP([]byte("ping"), addr)
+				time.Sleep(200 * time.Millisecond) // the sender must be known before it is gone
+				continue
 			}
 			var n int
 			for range 3 {
@@ -490,6 +502,11 @@ func run(app string, online bool) error {
 		}
 	}
 	check("the call kept one proxy session", fmt.Sprint(len(sessions)), len(sessions) == 1)
+
+	contains("a port that was direct to the LAN is not for the internet", get("AppProxied", "udp", "send:10.254.254.254:9,198.51.100.42:5000"), "PROXY udp 198.51.100.42:5000")
+	get("AppDirect", "udp", "45678@send:198.51.100.43:5000,send:198.51.100.44:5000")
+	contains("nor is a direct app's port for the next app", get("AppProxied", "udp", "45678@198.51.100.43:5000"), "PROXY udp 198.51.100.43:5000")
+	check("the direct app stayed direct", "", !strings.Contains(socksLog(), "udp 198.51.100.44"))
 
 	conns, _ := call("GET", "/api/connections")
 	check("connection list names the app", "", strings.Contains(conns, "AppProxied"))

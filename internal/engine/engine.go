@@ -178,6 +178,12 @@ func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.
 	// app has no use for, such as a cache database.
 	service.FromContext[log.Factory](ctx).AttachPlatformWriter(e.Logs)
 	router := service.FromContext[adapter.Router](ctx)
+	guard, err := newDirectGuard(ctx, router, service.FromContext[adapter.OutboundManager](ctx), service.FromContext[adapter.DNSRouter](ctx))
+	if err != nil {
+		b.Close()
+		return nil, fmt.Errorf("prepare the tunnel: %w", err)
+	}
+	router.AppendTracker(guard)
 	traffic := trafficcontrol.NewManager()
 	router.AppendTracker(traffic)
 	// The new setup is known to be valid, so the old tunnel can go now.

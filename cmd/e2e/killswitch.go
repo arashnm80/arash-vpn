@@ -195,6 +195,10 @@ func runKillSwitch(app string, rounds int) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	// The engine cannot look up names for direct sites when it was started by a short (8.3) path.
+	if tmp, err = filepath.EvalSymlinks(tmp); err != nil {
+		return err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -355,8 +359,8 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	note := func(what string) { timeline = append(timeline, time.Now().UTC().Format("04:05.000 ")+what) }
 	command("wevtutil", "sl", "Security", "/ms:400000000")
 	command("auditpol", "/set", "/subcategory:{0CCE9226-69AE-11D9-BED3-505054503030}", "/success:enable", "/failure:enable")
-	audit := func(what, where string) { // the connections Windows allowed and blocked
-		out, _ := command("powershell", "-NoProfile", "-Command", `Get-WinEvent -MaxEvents 6000 -FilterHashtable @{LogName='Security';Id=5156,5157,5152} -ErrorAction Continue | % { $d=@{}; ([xml]$_.ToXml()).Event.EventData.Data | % { $d[$_.Name]=$_.'#text' }; $a=$d.Application -replace '.*\\',''; if (`+where+`) { "$($_.Id) $a $($d.Direction) $($d.SourceAddress) > $($d.DestAddress):$($d.DestPort) p$($d.Protocol) filter $($d.FilterRTID) layer $($d.LayerRTID)" } } | Group-Object | Sort-Object Count -Descending | Select-Object -First 14 | % { "$($_.Count) x $($_.Name)" }`)
+	audit := func(what, query, where string) { // the connections Windows allowed and blocked
+		out, _ := command("powershell", "-NoProfile", "-Command", `Get-WinEvent -MaxEvents 4000 -LogName Security -FilterXPath "`+query+`" -ErrorAction Continue | % { $d=@{}; ([xml]$_.ToXml()).Event.EventData.Data | % { $d[$_.Name]=$_.'#text' }; $a=$d.Application -replace '.*\\',''; if (`+where+`) { "$($_.Id) $a $($d.Direction) $($d.SourceAddress) > $($d.DestAddress):$($d.DestPort) p$($d.Protocol) filter $($d.FilterRTID) layer $($d.LayerRTID)" } } | Group-Object | Sort-Object Count -Descending | Select-Object -First 14 | % { "$($_.Count) x $($_.Name)" }`)
 		fmt.Println("     audit, "+what+":", strings.ReplaceAll(out, "\n", "\n       "))
 	}
 	record := func(f func() error) (map[string]int, error) {
@@ -400,8 +404,8 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 				}
 				fmt.Println("     " + p)
 			}
-			audit("the leak", `$d.DestAddress -eq '198.51.100.78' -and $d.SourceAddress -ne '172.19.88.1'`)
-			audit("blocked in the app", `$a -eq 'arash-vpn.exe' -and $_.Id -ne 5156`)
+			audit("the leak", "*[EventData[Data[@Name='DestAddress']='198.51.100.78' and Data[@Name='SourceAddress']!='172.19.88.1']]", `$d.DestAddress -eq '198.51.100.78' -and $d.SourceAddress -ne '172.19.88.1'`)
+			audit("blocked in the app", "*[System[EventID=5157 or EventID=5152]]", `$a -eq 'arash-vpn.exe' -and $_.Id -ne 5156`)
 			log, _ := os.ReadFile(vpnLog.Name())
 			to := map[string][]string{}
 			for _, l := range strings.Split(string(log), "\n") {
@@ -501,7 +505,7 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	out = get(leakExe, "http", "https://github.com/robots.txt")
 	check("a site with a Direct rule works", strings.Contains(out, "HTTP 200"), out)
 	if !strings.Contains(out, "HTTP 200") {
-		audit("the app", `$a -eq 'arash-vpn.exe' -and $d.DestAddress -notlike '127.*'`)
+		audit("the app", "*[System[EventID=5157 or EventID=5152]]", `$a -eq 'arash-vpn.exe' -and $d.DestAddress -notlike '127.*'`)
 		log, _ := os.ReadFile(vpnLog.Name())
 		n := 0
 		for _, l := range strings.Split(string(log), "\n") {
@@ -589,6 +593,9 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 			time.Sleep(time.Second)
 		}
 		for _, s := range steps {
+			if only := os.Getenv("E2E_ONLY"); only != "" && !strings.Contains(s.name, only) {
+				continue
+			}
 			if err := protected(s.name, s.f); err != nil {
 				return err
 			}
@@ -651,6 +658,10 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 			}
 		}
 		return persistent, boot
+	}
+	for _, k := range []string{"BootTime", "Persistent"} {
+		out, _ := command("reg", "query", `HKLM\SYSTEM\CurrentControlSet\Services\BFE\Parameters\Policy\`+k+`\Filter`)
+		fmt.Printf("     %s: %d entries, %d ours\n", k, strings.Count(out, "REG_"), strings.Count(strings.ToLower(out), "{5f0c2"))
 	}
 	kept, _ := filters()
 	check("the filters are kept across restarts, in 4 layers", kept == 4, kept)
