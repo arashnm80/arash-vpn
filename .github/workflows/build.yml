@@ -67,7 +67,7 @@ jobs:
   killswitch:
     strategy: # TEMP
       fail-fast: false # TEMP
-      matrix: {n: [1, 2, 3, 4]} # TEMP
+      matrix: {n: [1, 2]} # TEMP
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:

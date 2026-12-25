@@ -168,7 +168,8 @@ func readPcapng(data []byte) (map[string]int, []string) {
 				if what := classify(data[28 : 28+n]); what != "" {
 					seen[what]++
 					if seen[what] <= 4 {
-						details = append(details, fmt.Sprintf("%s: %x", what, data[28:28+min(n, 80)]))
+						at := time.UnixMicro(int64(uint64(le.Uint32(data[12:]))<<32 | uint64(le.Uint32(data[16:])))).UTC().Format("04:05.000")
+						details = append(details, fmt.Sprintf("%s: %x: %s", what, data[28:28+min(n, 80)], at))
 					}
 				}
 			}
@@ -351,13 +352,20 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	defer command("pktmon", "stop")
 	n := 0
 	var packets []string // of the last recording
+	var timeline []string
+	note := func(what string) { timeline = append(timeline, time.Now().UTC().Format("04:05.000 ")+what) }
+	command("wevtutil", "sl", "Security", "/ms:400000000")
+	command("auditpol", "/set", "/subcategory:{0CCE9226-69AE-11D9-BED3-505054503030}", "/success:enable", "/failure:enable")
 	record := func(f func() error) (map[string]int, error) {
 		n++
 		etl, pcap := filepath.Join(tmp, fmt.Sprintf("%d.etl", n)), filepath.Join(tmp, fmt.Sprintf("%d.pcapng", n))
 		if _, err := command("pktmon", "start", "--capture", "--comp", "nics", "--pkt-size", "256", "--file-name", etl); err != nil {
 			return nil, err
 		}
+		timeline = nil
+		note("start")
 		err := f()
+		note("canary")
 		exec.Command(socksExe, "get", "udp", canary+":9").Run()
 		if _, stopErr := command("pktmon", "stop"); stopErr != nil {
 			return nil, errors.Join(err, stopErr)
@@ -383,22 +391,33 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		check("nothing leaks: "+name, clean, seen)
 		if !clean {
 			for _, p := range packets {
-				kind, raw, _ := strings.Cut(p, ": ")
-				if !slices.Contains(leaks, kind) {
+				part := strings.Split(p, ": ")
+				if !slices.Contains(leaks, part[0]) {
 					continue
 				}
 				fmt.Println("     " + p)
-				b, _ := hex.DecodeString(raw)
-				if len(b) > 36 && b[12] == 8 { // what the app did with this port
-					port := fmt.Sprintf(":%d", binary.BigEndian.Uint16(b[34:]))
-					log, _ := os.ReadFile(vpnLog.Name())
-					lines := strings.Split(string(log), "\n")
-					for i, l := range lines {
-						if strings.Contains(l, port) {
-							fmt.Println("       ", strings.Join(lines[max(0, i-2):min(len(lines), i+5)], "\n        "))
-						}
-					}
+				b, _ := hex.DecodeString(part[1])
+				if len(b) > 36 && b[12] == 8 {
+					port := binary.BigEndian.Uint16(b[34:])
+					out, _ := command("powershell", "-NoProfile", "-Command", fmt.Sprintf(`Get-WinEvent -MaxEvents 8 -LogName Security -FilterXPath "*[EventData[Data[@Name='SourcePort']='%d']]" | %% { $x=([xml]$_.ToXml()).Event.EventData.Data; $_.TimeCreated.ToUniversalTime().ToString('mm:ss.fff') + ' ' + $_.Id + ' ' + (($x | %% { $_.'#text' }) -join ' ') }`, port))
+					fmt.Println(out)
 				}
+			}
+			xml := filepath.Join(tmp, "f.xml")
+			command("netsh", "wfp", "show", "filters", "file="+xml, "verbose=on")
+			data, _ := os.ReadFile(xml)
+			for _, item := range strings.Split(string(data), "<item>") {
+				if strings.Contains(item, "ALE_AUTH_CONNECT_V4") && (strings.Contains(item, "sing-tun") || strings.Contains(strings.ToLower(item), "arash")) {
+					cut := func(k string) string {
+						_, x, _ := strings.Cut(item, "<"+k+">")
+						x, _, _ = strings.Cut(x, "</"+k+">")
+						return x
+					}
+					fmt.Println("     filter", cut("filterId"), cut("name"))
+				}
+			}
+			for _, e := range timeline {
+				fmt.Println("     at", e)
 			}
 		}
 		check("  and the recording worked", seen["allowed program"] > 0, "")
@@ -473,6 +492,16 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	check("UDP works too", strings.Contains(out, "PROXY udp"), out)
 	out = get(leakExe, "http", "https://github.com/robots.txt")
 	check("a site with a Direct rule works", strings.Contains(out, "HTTP 200"), out)
+	if !strings.Contains(out, "HTTP 200") {
+		log, _ := os.ReadFile(vpnLog.Name())
+		n := 0
+		for _, l := range strings.Split(string(log), "\n") {
+			if strings.Contains(l, "github") && n < 14 {
+				n++
+				fmt.Println("     " + l)
+			}
+		}
+	}
 
 	replaceable := func() error { // the app deletes this once the old version has ended
 		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
@@ -519,11 +548,15 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		}},
 		{"proxy stops while connected, and connecting fails", func() error {
 			stop(socks)
+			note("proxy stopped")
 			pause(2 * time.Second)
+			note("connecting")
 			if connect() == nil {
 				return errors.New("connected without a proxy")
 			}
+			note("failed")
 			pause(time.Second)
+			note("proxy starts")
 			return startSocks()
 		}},
 		{"disconnected, and connecting fails", func() error {
@@ -589,6 +622,11 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		os.Remove(file)
 		out, err := command("netsh", "wfp", "show", "filters", "file="+file, "verbose=on")
 		data, _ := os.ReadFile(file)
+		if i := strings.Index(strings.ToLower(string(data)), "arash"); i >= 0 {
+			fmt.Printf("     sample: %.700q\n", data[max(0, i-200):])
+		} else {
+			fmt.Printf("     sample without a match, %d bytes: %.300q\n", len(data), data)
+		}
 		if err != nil || len(data) == 0 {
 			fmt.Println("     netsh:", out, err)
 			return -1, -1
