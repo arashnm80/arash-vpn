@@ -46,11 +46,19 @@ jobs:
         run: ./e2e.exe -online -app dist/arash-vpn.exe
       - name: Nothing leaves outside the tunnel
         timeout-minutes: 7
-        run: ./e2e.exe -killswitch -app dist/arash-vpn.exe
+        run: ./e2e.exe -killswitch -app dist/arash-vpn.exe > killswitch.log 2>&1 # GitHub is out of reach meanwhile
       - name: Remove the traffic filters
         if: always()
         shell: powershell
         run: internal/killswitch/unblock.ps1
+      - name: Results of that test
+        if: always()
+        run: cat killswitch.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: killswitch-log
+          path: killswitch.log
       - name: Tray icon and window start and quit
         shell: pwsh
         run: |
