@@ -154,6 +154,7 @@ func classify(p []byte) string {
 
 // readPcapng counts the test traffic in a capture.
 func readPcapng(data []byte) map[string]int {
+	shown := map[string]int{}
 	le := binary.LittleEndian
 	seen := map[string]int{}
 	for len(data) >= 12 {
@@ -165,6 +166,10 @@ func readPcapng(data []byte) map[string]int {
 			if n := le.Uint32(data[20:]); 28+n <= size {
 				if what := classify(data[28 : 28+n]); what != "" {
 					seen[what]++
+					if shown[what]++; shown[what] <= 2 && what != "local network" {
+						p := data[28:]
+						fmt.Printf("     %-16s component %d: %x\n", what, le.Uint32(data[8:]), p[:min(n, 64)])
+					}
 				}
 			}
 		}
@@ -190,6 +195,10 @@ func runKillSwitch(app string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	// Windows' firewall does not match programs by their short (8.3) path.
+	if tmp, err = filepath.EvalSymlinks(tmp); err != nil {
+		return err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -266,7 +275,7 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		"proxies":  []any{map[string]any{"id": "p", "name": "Test", "host": "127.0.0.1", "port": 18080, "udp": "socks5", "serverNames": []string{lookedUp}}},
 		"rules":    []any{map[string]any{"id": "1", "enabled": true, "name": "direct site", "domains": []string{"github.com"}, "action": "direct"}},
 		"default":  map[string]any{"action": "proxy"},
-		"settings": map[string]any{"bypassLan": true, "remoteDns": "tcp://198.51.100.53", "logLevel": "info"},
+		"settings": map[string]any{"bypassLan": true, "remoteDns": "tcp://198.51.100.53", "logLevel": "warn"},
 	}
 	data, _ := json.Marshal(cfg)
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), data, 0o600); err != nil {
@@ -390,22 +399,51 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		return errors.New("the recording does not work, so leaks would go unnoticed")
 	}
 
+	drops := func() { // what Windows itself says it dropped
+		file := filepath.Join(tmp, "events.xml")
+		command("netsh", "wfp", "show", "netevents", "file="+file, "timewindow=8")
+		data, _ := os.ReadFile(file)
+		shown := map[string]bool{}
+		for _, item := range strings.Split(string(data), "<item>") {
+			if !strings.Contains(item, "CLASSIFY_DROP") {
+				continue
+			}
+			app := ""
+			if _, rest, ok := strings.Cut(item, "<asString>"); ok {
+				app, _, _ = strings.Cut(strings.ReplaceAll(rest, ".", ""), "</asString>")
+			}
+			field := func(name string) string {
+				_, rest, _ := strings.Cut(item, "<"+name+">")
+				v, _, _ := strings.Cut(rest, "</"+name+">")
+				return v
+			}
+			line := fmt.Sprintf("     dropped: %s %s>%s:%s layer %s filter %s %s", field("ipProtocol"), field("localAddrV4"), field("remoteAddrV4"), field("remotePort"), field("layerId"), field("filterId"), app)
+			if !shown[line] && len(shown) < 25 {
+				shown[line] = true
+				fmt.Println(line)
+			}
+		}
+	}
+	pause := func(d time.Duration) { time.Sleep(d) }
+	works := func(when string) {
+		out := get(leakExe, "tcp", "198.51.100.10:80")
+		check("the proxy works "+when, strings.Contains(out, "PROXY tcp"), out)
+		if !strings.Contains(out, "PROXY tcp") {
+			drops()
+		}
+	}
 	if err := startVPN(); err != nil {
 		return err
 	}
 	if err := connect(); err != nil {
 		return err
 	}
+	works("before the setting is on")
 	if err := setKillSwitch(true); err != nil {
 		return err
 	}
 	time.Sleep(time.Second) // packets that were already on their way
 
-	pause := func(d time.Duration) { time.Sleep(d) }
-	works := func(when string) {
-		out := get(leakExe, "tcp", "198.51.100.10:80")
-		check("the proxy works "+when, strings.Contains(out, "PROXY tcp"), out)
-	}
 	works("while connected")
 	out := get(leakExe, "udp", "198.51.100.10:5000")
 	check("UDP works too", strings.Contains(out, "PROXY udp"), out)
