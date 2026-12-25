@@ -8,6 +8,7 @@ require (
 	github.com/miekg/dns v1.1.72
 	github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6
 	github.com/sagernet/sing-box v1.14.11
+	github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096
 	github.com/tailscale/wf v0.0.0-20261217075928-a7e78b7e3968
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/mod v0.43.0
@@ -52,7 +53,6 @@ require (
 	github.com/sagernet/sing-mux v0.3.10-0.20261222105445-e0956bd0503b // indirect
 	github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615 // indirect
 	github.com/sagernet/sing-snell v0.0.0-20261130040758-408285b2f496 // indirect
-	github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 // indirect
 	github.com/sagernet/sing-usbip v0.0.0-20261215065319-9b98aa2e5327 // indirect
 	github.com/sagernet/sing-vmess v0.2.9-0.20261222105445-389585b06e6f // indirect
 	github.com/sagernet/smux v1.5.50-sing-box-mod.1 // indirect
