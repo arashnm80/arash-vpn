@@ -183,7 +183,7 @@ func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.
 		b.Close()
 		return nil, fmt.Errorf("prepare the tunnel: %w", err)
 	}
-	router.AppendTracker(guard)
+	_ = guard
 	traffic := trafficcontrol.NewManager()
 	router.AppendTracker(traffic)
 	// The new setup is known to be valid, so the old tunnel can go now.
