@@ -9,6 +9,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,9 @@ func main() {
 		case "socks":
 			serveSocks(os.Args[2])
 			return
+		case "leak":
+			tryToLeak()
+			return
 		case "get":
 			if err := client(os.Args[2:]); err != nil {
 				fmt.Println("FAIL", err)
@@ -43,10 +47,15 @@ func main() {
 			return
 		}
 	}
+	killSwitch := flag.Bool("killswitch", false, "test that nothing leaves outside the tunnel (Windows only)")
 	app := flag.String("app", "", "arash-vpn executable")
 	online := flag.Bool("online", false, "also test against the real internet")
 	flag.Parse()
-	if err := run(*app, *online); err != nil {
+	test := func() error { return run(*app, *online) }
+	if *killSwitch {
+		test = func() error { return runKillSwitch(*app) }
+	}
+	if err := test(); err != nil {
 		fmt.Println("E2E FAILED:", err)
 		os.Exit(1)
 	}
@@ -129,6 +138,14 @@ func client(a []string) error {
 		defer conn.Close()
 		n, _ := io.Copy(io.Discard, conn)
 		fmt.Printf("%d MB at %.0f Mbit/s\n", n>>20, float64(n)*8/1e6/time.Since(start).Seconds())
+	case "lookup":
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		addrs, err := net.DefaultResolver.LookupHost(ctx, target)
+		if err != nil {
+			return err
+		}
+		fmt.Println("FOUND", addrs)
 	case "http":
 		resp, err := (&http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{}}).Get(target)
 		if err != nil {

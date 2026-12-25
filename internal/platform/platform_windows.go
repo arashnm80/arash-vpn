@@ -232,8 +232,18 @@ func SystemProxy() string {
 
 func Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
-func ShowError(text string) {
+func ShowError(text string) { messageBox(text, windows.MB_ICONERROR) }
+func ShowInfo(text string)  { messageBox(text, windows.MB_ICONINFORMATION) }
+
+// Confirm asks with an OK and a Cancel button.
+func Confirm(text string) bool {
+	const ok = 1
+	return messageBox(text, windows.MB_ICONWARNING|windows.MB_OKCANCEL|windows.MB_SETFOREGROUND) == ok
+}
+
+func messageBox(text string, style uint32) int32 {
 	t, _ := windows.UTF16PtrFromString(text)
 	c, _ := windows.UTF16PtrFromString("Arash VPN")
-	windows.MessageBox(0, t, c, windows.MB_ICONERROR)
+	button, _ := windows.MessageBox(0, t, c, style)
+	return button
 }

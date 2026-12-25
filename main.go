@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/arashnm80/arash-vpn/internal/config"
 	"github.com/arashnm80/arash-vpn/internal/desktop"
+	"github.com/arashnm80/arash-vpn/internal/killswitch"
 	"github.com/arashnm80/arash-vpn/internal/platform"
 	"github.com/arashnm80/arash-vpn/internal/server"
 )
@@ -24,19 +26,51 @@ func main() {
 	dir := flag.String("dir", "", "folder for settings (default: the user's application data)")
 	showVersion := flag.Bool("version", false, "print the version")
 	resume := flag.Bool("resume", false, "continue after an update (used by the app itself)")
+	unblock := flag.Bool("unblock", false, "let traffic through again that the app is blocking, and turn that setting off")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
 		return
 	}
-	if err := run(*dir, *minimized, *headless, *connect, *resume); err != nil {
-		if *headless {
-			fmt.Fprintln(os.Stderr, err)
-		} else {
-			platform.ShowError(err.Error())
+	if *unblock {
+		if err := allowTraffic(*dir); err != nil {
+			report(*headless, err.Error())
+			os.Exit(1)
 		}
+		text := "Traffic is no longer blocked."
+		if *headless {
+			fmt.Println(text)
+		} else {
+			platform.ShowInfo(text)
+		}
+		return
+	}
+	if err := run(*dir, *minimized, *headless, *connect, *resume); err != nil {
+		text := err.Error()
+		if killswitch.Active() {
+			text += "\n\nTraffic outside the tunnel is still blocked. To use the internet without Arash VPN, run it with --unblock."
+		}
+		report(*headless, text)
 		os.Exit(1)
 	}
+}
+
+func report(headless bool, text string) {
+	if headless {
+		fmt.Fprintln(os.Stderr, text)
+	} else {
+		platform.ShowError(text)
+	}
+}
+
+func allowTraffic(dir string) error {
+	if !platform.Elevated() {
+		return errors.New("run this as administrator")
+	}
+	if dir == "" {
+		dir, _ = config.Dir()
+	}
+	return server.Unblock(dir)
 }
 
 func run(dir string, minimized, headless, connect, resume bool) error {

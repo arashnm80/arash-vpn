@@ -47,6 +47,8 @@ type Server struct {
 	waiting context.CancelFunc // stops the start-up connection loop
 	quit    sync.Once
 	restart *Restart
+	change  sync.Mutex // one config change at a time; taken before mu
+	guard   guard
 }
 
 func (s *Server) configPath() string { return filepath.Join(s.dir, "config.json") }
@@ -63,22 +65,35 @@ type Restart struct{ Connect bool }
 
 // Running returns the page of an instance that is already running, if any.
 func Running(dir string) (string, bool) {
+	resp, ok := connectTo(dir, http.MethodGet, "/api/state")
+	if !ok {
+		return "", false
+	}
+	resp.Body.Close()
+	return "http://" + resp.Request.URL.Host + "/#" + resp.Request.Header.Get("X-Token"), true
+}
+
+// connectTo calls the instance that uses this folder, if it is running.
+func connectTo(dir, method, path string) (*http.Response, bool) {
 	data, err := os.ReadFile(sessionPath(dir))
 	var f sessionFile
 	if err != nil || json.Unmarshal(data, &f) != nil {
-		return "", false
+		return nil, false
 	}
-	req, err := http.NewRequest(http.MethodGet, "http://"+f.Host+"/api/state", nil)
+	req, err := http.NewRequest(method, "http://"+f.Host+path, nil)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	req.Header.Set("X-Token", f.Token)
 	resp, err := (&http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}).Do(req)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
-	resp.Body.Close()
-	return "http://" + f.Host + "/#" + f.Token, resp.StatusCode == http.StatusOK
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, false
+	}
+	return resp, true
 }
 
 // Start loads the config and serves the control page on a loopback port. With
@@ -117,6 +132,7 @@ func Start(dir, version string, resume bool) (s *Server, resumed bool, err error
 	if err := os.WriteFile(sessionPath(dir), data, 0o600); err != nil {
 		return nil, false, err
 	}
+	s.startGuard()
 	s.http = &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	go s.http.Serve(l)
 	go s.Update.Cleanup()
@@ -127,6 +143,7 @@ func Start(dir, version string, resume bool) (s *Server, resumed bool, err error
 func (s *Server) Close() {
 	s.Disconnect()
 	s.http.Close()
+	s.stopResolver()           // the filters stay
 	if s.Restarting() == nil { // a new version picks the session up
 		os.Remove(sessionPath(s.dir))
 	}
@@ -168,6 +185,9 @@ func (s *Server) watchUpdates() {
 	}
 }
 
+// Blocking reports whether traffic outside the tunnel is blocked.
+func (s *Server) Blocking() bool { return s.guard.state().Active }
+
 // InstallUpdate installs the latest version and restarts into it, connected
 // if the app is connected now.
 func (s *Server) InstallUpdate() error {
@@ -196,6 +216,7 @@ func fingerprint(c *config.Config) []byte {
 	copied := *c
 	copied.Settings.AutoConnect = false
 	copied.Settings.CheckUpdate = false
+	copied.Settings.KillSwitch = false
 	copied.Settings.UpdateToken = ""
 	data, _ := json.Marshal(copied)
 	return data
@@ -216,9 +237,19 @@ func (s *Server) Connect() error {
 }
 
 func (s *Server) connect() error {
+	s.change.Lock()
 	s.mu.Lock()
 	cfg := s.cfg // replaced, never modified, by updates
 	s.mu.Unlock()
+	var err error
+	if cfg.Settings.KillSwitch {
+		err = s.block(cfg) // the proxy program may be a different one by now
+	}
+	s.change.Unlock()
+	if err != nil {
+		s.Engine.Logs.Add("error", "Blocking traffic outside the tunnel: "+err.Error())
+		return err
+	}
 	if err := s.Engine.Start(cfg); err != nil {
 		s.Engine.Logs.Add("error", err.Error())
 		return err
@@ -289,8 +320,9 @@ func (s *Server) handler() http.Handler {
 			Waiting bool `json:"waiting"`
 			// SystemProxy is set when Windows sends apps to a proxy directly.
 			SystemProxy string        `json:"systemProxy,omitempty"`
+			KillSwitch  guardState    `json:"killSwitch"`
 			Update      update.Status `json:"update"`
-		}{st, pending, waiting, platform.SystemProxy(), s.Update.Status()})
+		}{st, pending, waiting, platform.SystemProxy(), s.guard.state(), s.Update.Status()})
 	})
 	api.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -306,13 +338,12 @@ func (s *Server) handler() http.Handler {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if err := c.Save(s.configPath()); err != nil {
+		s.change.Lock()
+		defer s.change.Unlock()
+		if err := s.setConfig(c); err != nil {
 			fail(w, http.StatusInternalServerError, err)
 			return
 		}
-		s.cfg = c
 		reply(w, c)
 	})
 	api.HandleFunc("POST /api/connect", func(w http.ResponseWriter, r *http.Request) {
@@ -384,6 +415,13 @@ func (s *Server) handler() http.Handler {
 	})
 	api.HandleFunc("POST /api/update/install", func(w http.ResponseWriter, r *http.Request) {
 		go s.InstallUpdate() // progress and errors are part of the state
+		reply(w, struct{}{})
+	})
+	api.HandleFunc("POST /api/unblock", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.AllowTraffic(); err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
 		reply(w, struct{}{})
 	})
 	api.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {

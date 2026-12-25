@@ -61,4 +61,6 @@ func SetAutostart(on bool) error {
 func OpenUI(url string) error { fmt.Println("Open", url); return nil }
 func SystemProxy() string     { return "" }
 func Elevated() bool          { return os.Geteuid() == 0 }
+func ShowInfo(text string)    { fmt.Println(text) }
+func Confirm(string) bool     { return true }
 func ShowError(text string)   { fmt.Fprintln(os.Stderr, text) }
