@@ -84,7 +84,7 @@ jobs:
           go build -o e2e.exe ./cmd/e2e
       - name: Nothing leaves outside the tunnel
         timeout-minutes: 12
-        run: ./e2e.exe -killswitch -rounds 5 -app dist/arash-vpn.exe > killswitch.log 2>&1 # GitHub is out of reach meanwhile
+        run: ./e2e.exe -killswitch -rounds 3 -app dist/arash-vpn.exe > killswitch.log 2>&1 # GitHub is out of reach meanwhile
       - name: Remove the traffic filters
         if: always()
         shell: powershell

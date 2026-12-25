@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -356,6 +355,10 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	note := func(what string) { timeline = append(timeline, time.Now().UTC().Format("04:05.000 ")+what) }
 	command("wevtutil", "sl", "Security", "/ms:400000000")
 	command("auditpol", "/set", "/subcategory:{0CCE9226-69AE-11D9-BED3-505054503030}", "/success:enable", "/failure:enable")
+	audit := func(what, where string) { // the connections Windows allowed and blocked
+		out, _ := command("powershell", "-NoProfile", "-Command", `Get-WinEvent -MaxEvents 6000 -FilterHashtable @{LogName='Security';Id=5156,5157,5152} -ErrorAction Continue | % { $d=@{}; ([xml]$_.ToXml()).Event.EventData.Data | % { $d[$_.Name]=$_.'#text' }; $a=$d.Application -replace '.*\\',''; if (`+where+`) { "$($_.Id) $a $($d.Direction) $($d.SourceAddress) > $($d.DestAddress):$($d.DestPort) p$($d.Protocol) filter $($d.FilterRTID) layer $($d.LayerRTID)" } } | Group-Object | Sort-Object Count -Descending | Select-Object -First 14 | % { "$($_.Count) x $($_.Name)" }`)
+		fmt.Println("     audit, "+what+":", strings.ReplaceAll(out, "\n", "\n       "))
+	}
 	record := func(f func() error) (map[string]int, error) {
 		n++
 		etl, pcap := filepath.Join(tmp, fmt.Sprintf("%d.etl", n)), filepath.Join(tmp, fmt.Sprintf("%d.pcapng", n))
@@ -396,24 +399,29 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 					continue
 				}
 				fmt.Println("     " + p)
-				b, _ := hex.DecodeString(part[1])
-				if len(b) > 36 && b[12] == 8 {
-					port := binary.BigEndian.Uint16(b[34:])
-					out, _ := command("powershell", "-NoProfile", "-Command", fmt.Sprintf(`Get-WinEvent -MaxEvents 8 -LogName Security -FilterXPath "*[EventData[Data[@Name='SourcePort']='%d']]" | %% { $x=([xml]$_.ToXml()).Event.EventData.Data; $_.TimeCreated.ToUniversalTime().ToString('mm:ss.fff') + ' ' + $_.Id + ' ' + (($x | %% { $_.'#text' }) -join ' ') }`, port))
-					fmt.Println(out)
+			}
+			audit("the leak", `$d.DestAddress -eq '198.51.100.78' -and $d.SourceAddress -ne '172.19.88.1'`)
+			audit("blocked in the app", `$a -eq 'arash-vpn.exe' -and $_.Id -ne 5156`)
+			log, _ := os.ReadFile(vpnLog.Name())
+			to := map[string][]string{}
+			for _, l := range strings.Split(string(log), "\n") {
+				_, id, _ := strings.Cut(l, "[")
+				_, id, _ = strings.Cut(id, "[")
+				_, id, _ = strings.Cut(id, "m")
+				id, _, _ = strings.Cut(id, "\x1b")
+				if strings.Contains(l, "to "+leakUDP) || len(to[id]) > 0 {
+					to[id] = append(to[id], l)
+				}
+				if strings.Contains(l, "outbound/direct") && len(to[id]) > 0 {
+					fmt.Println("     engine: " + strings.Join(to[id], "\n        "))
 				}
 			}
 			xml := filepath.Join(tmp, "f.xml")
 			command("netsh", "wfp", "show", "filters", "file="+xml, "verbose=on")
 			data, _ := os.ReadFile(xml)
-			for _, item := range strings.Split(string(data), "<item>") {
-				if strings.Contains(item, "ALE_AUTH_CONNECT_V4") && (strings.Contains(item, "sing-tun") || strings.Contains(strings.ToLower(item), "arash")) {
-					cut := func(k string) string {
-						_, x, _ := strings.Cut(item, "<"+k+">")
-						x, _, _ = strings.Cut(x, "</"+k+">")
-						return x
-					}
-					fmt.Println("     filter", cut("filterId"), cut("name"))
+			for i, item := range strings.Split(string(data), "<filterKey>{5f0c2")[1:] {
+				if i < 2 {
+					fmt.Printf("     filter %.900q\n", item)
 				}
 			}
 			for _, e := range timeline {
@@ -493,6 +501,7 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	out = get(leakExe, "http", "https://github.com/robots.txt")
 	check("a site with a Direct rule works", strings.Contains(out, "HTTP 200"), out)
 	if !strings.Contains(out, "HTTP 200") {
+		audit("the app", `$a -eq 'arash-vpn.exe' -and $d.DestAddress -notlike '127.*'`)
 		log, _ := os.ReadFile(vpnLog.Name())
 		n := 0
 		for _, l := range strings.Split(string(log), "\n") {
