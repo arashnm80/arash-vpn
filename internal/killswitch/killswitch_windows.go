@@ -25,7 +25,7 @@ var (
 
 const (
 	firstRule = 0x5f0c2000
-	maxRules  = 512
+	maxRules  = 256 // of one set; there are two, see Enable
 
 	ifTypeVirtual = 53 // IF_TYPE_PROP_VIRTUAL, which Wintun adapters have
 
@@ -158,18 +158,12 @@ func rules(o Options, appIDs []string) []*wf.Rule {
 		}
 		add(l.id, "everything else", weightBlock, wf.ActionBlock, true)
 	}
-	for i, r := range out {
-		r.ID = wf.RuleID(guid(firstRule + uint32(i)))
-	}
 	return out
 }
 
 // Enable blocks everything that o does not allow. It replaces earlier filters
 // in one step, so there is no moment without protection.
 func Enable(o Options) error {
-	if len(o.Names) > maxNames {
-		return fmt.Errorf("at most %d server names can be used while traffic is blocked", maxNames)
-	}
 	var ids []string
 	seen := map[string]bool{}
 	apps := slices.Clone(o.Apps)
@@ -213,10 +207,18 @@ func Enable(o Options) error {
 	if err := s.AddSublayer(&wf.Sublayer{ID: sublayerID, Name: "Arash VPN: block traffic outside the tunnel", Provider: providerID, Persistent: true, Weight: 0xffff}); err != nil && !errors.Is(err, errAlreadyExists) {
 		return fmt.Errorf("register the traffic filters: %w", err)
 	}
-	if err := deleteRules(s); err != nil {
+	first, err := deleteRules(s)
+	if err != nil {
 		return err
 	}
-	for _, r := range list {
+	// Windows loses a boot-time filter that is replaced by one with the same
+	// identifier, so the new filters take the set that was not in use.
+	set := uint32(firstRule)
+	if first {
+		set += maxRules
+	}
+	for i, r := range list {
+		r.ID = wf.RuleID(guid(set + uint32(i)))
 		if err := s.AddRule(r); err != nil {
 			return fmt.Errorf("add the filter %q: %w", r.Name, err)
 		}
@@ -224,21 +226,24 @@ func Enable(o Options) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("change the traffic filters: %w", err)
 	}
-	return setNames(o.Names)
+	return nil
 }
 
-func deleteRules(s *wf.Session) error {
-	for i := range uint32(maxRules) {
-		if err := s.DeleteRule(wf.RuleID(guid(firstRule + i))); err != nil && !errors.Is(err, errFilterNotFound) {
-			return fmt.Errorf("remove a traffic filter: %w", err)
+// deleteRules also reports whether the first of the two sets was in use.
+func deleteRules(s *wf.Session) (first bool, err error) {
+	for i := range uint32(2 * maxRules) {
+		err := s.DeleteRule(wf.RuleID(guid(firstRule + i)))
+		if err != nil && !errors.Is(err, errFilterNotFound) {
+			return false, fmt.Errorf("remove a traffic filter: %w", err)
 		}
+		first = first || err == nil && i < maxRules
 	}
-	return nil
+	return first, nil
 }
 
 // Disable removes everything Enable added. It does nothing if there is nothing.
 func Disable() error {
-	namesErr := setNames(nil)
+	namesErr := SetNames(nil)
 	s, err := open()
 	if err != nil {
 		return err
@@ -249,7 +254,7 @@ func Disable() error {
 		return fmt.Errorf("change the traffic filters: %w", err)
 	}
 	defer tx.Abort()
-	if err := deleteRules(s); err != nil {
+	if _, err := deleteRules(s); err != nil {
 		return err
 	}
 	if err := s.DeleteSublayer(sublayerID); err != nil && !errors.Is(err, errSublayerNotFound) {
@@ -264,8 +269,11 @@ func Disable() error {
 	return namesErr
 }
 
-// setNames makes Windows send lookups of these names to the Resolver.
-func setNames(names []string) error {
+// SetNames makes Windows send lookups of these names to the Resolver.
+func SetNames(names []string) error {
+	if len(names) > maxNames {
+		return fmt.Errorf("at most %d server names can be used while traffic is blocked", maxNames)
+	}
 	if len(names) == 0 {
 		err := registry.DeleteKey(registry.LOCAL_MACHINE, dnsRule)
 		if errors.Is(err, registry.ErrNotExist) {

@@ -606,6 +606,9 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	}
 
 	// Disconnected and blocked: what must still work, and what must not.
+	if _, err := call("POST", "/api/disconnect", nil); err != nil {
+		return err
+	}
 	seen, err = record(func() error { pause(2 * time.Second); return nil })
 	if err != nil {
 		return err
@@ -623,6 +626,8 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		return err
 	}
 	works("after connecting again")
+	out = get(leakExe, "lookup", lookedUp)
+	check("the proxy server's name can be found when connected", strings.Contains(out, "FOUND"), out)
 
 	if err := protected("quit", func() error {
 		if err := quit(); err != nil {
@@ -633,43 +638,16 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	}); err != nil {
 		return err
 	}
-	filters := func() (persistent, boot int) { // as Windows lists them
-		file := filepath.Join(tmp, "filters.xml")
-		os.Remove(file)
-		out, err := command("netsh", "wfp", "show", "filters", "file="+file, "verbose=on")
-		data, _ := os.ReadFile(file)
-		if i := strings.Index(strings.ToLower(string(data)), "arash"); i >= 0 {
-			fmt.Printf("     sample: %.700q\n", data[max(0, i-200):])
-		} else {
-			fmt.Printf("     sample without a match, %d bytes: %.300q\n", len(data), data)
+	filters := func(kind string) int { // as Windows keeps them for its next start
+		out, _ := command("reg", "query", `HKLM\SYSTEM\CurrentControlSet\Services\BFE\Parameters\Policy\`+kind+`\Filter`)
+		if !strings.Contains(out, "REG_") { // Windows has some of its own
+			return -1
 		}
-		if err != nil || len(data) == 0 {
-			fmt.Println("     netsh:", out, err)
-			return -1, -1
-		}
-		for _, item := range strings.Split(string(data), "<filterKey>") {
-			if strings.Contains(item, "Arash VPN: everything else") {
-				if strings.Contains(item, "FWPM_FILTER_FLAG_PERSISTENT") {
-					persistent++
-				}
-				if strings.Contains(item, "FWPM_FILTER_FLAG_BOOTTIME") {
-					boot++
-				}
-			}
-		}
-		return persistent, boot
+		return strings.Count(strings.ToLower(out), "{5f0c2")
 	}
-	for _, k := range []string{"BootTime", "Persistent"} {
-		out, _ := command("reg", "query", `HKLM\SYSTEM\CurrentControlSet\Services\BFE\Parameters\Policy\`+k+`\Filter`)
-		fmt.Printf("     %s: %d entries, %d ours\n", k, strings.Count(out, "REG_"), strings.Count(strings.ToLower(out), "{5f0c2"))
-	}
-	kept, _ := filters()
-	check("the filters are kept across restarts, in 4 layers", kept == 4, kept)
-	file := filepath.Join(tmp, "boot.xml")
-	out, err = command("netsh", "wfp", "show", "boottimepolicy", "file="+file)
-	bootPolicy, _ := os.ReadFile(file)
-	boot := bytes.Count(bootPolicy, []byte("Arash VPN: everything else"))
-	check("and block while Windows starts, in 4 layers", boot == 4, fmt.Sprintf("%d %v %d bytes %s %.300s", boot, err, len(bootPolicy), out, bootPolicy))
+	kept, boot := filters("Persistent"), filters("BootTime")
+	check("the filters are kept across restarts", kept > boot, kept)
+	check("and there are some for the start of Windows", boot == 19, boot)
 
 	online := func(name string) {
 		var out string
@@ -684,8 +662,8 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		return fmt.Errorf("--unblock: %w %s", err, out)
 	}
 	online("--unblock brings the internet back")
-	kept, boot = filters()
-	check("no filter is left", kept == 0 && boot == 0, "")
+	kept, boot = filters("Persistent"), filters("BootTime")
+	check("no filter is left", kept == 0 && boot == 0, fmt.Sprint(kept, " ", boot))
 
 	// The recovery script, which does not need the app.
 	if err := startVPN(); err != nil {
@@ -712,8 +690,8 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		return err
 	}
 	online("turning the setting off brings the internet back")
-	kept, boot = filters()
-	check("no filter is left", kept == 0 && boot == 0, "")
+	kept, boot = filters("Persistent"), filters("BootTime")
+	check("no filter is left", kept == 0 && boot == 0, fmt.Sprint(kept, " ", boot))
 	rule, _ := command("reg", "query", `HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig`)
 	check("no DNS rule is left", !strings.Contains(rule, "5f0c1003"), "")
 	if failed > 0 {

@@ -250,7 +250,9 @@ func (s *Server) connect() error {
 		s.Engine.Logs.Add("error", "Blocking traffic outside the tunnel: "+err.Error())
 		return err
 	}
-	if err := s.Engine.Start(cfg); err != nil {
+	err = s.Engine.Start(cfg)
+	s.tunnelChanged()
+	if err != nil {
 		s.Engine.Logs.Add("error", err.Error())
 		return err
 	}
@@ -280,6 +282,7 @@ func (s *Server) ConnectWhenReady() {
 func (s *Server) Disconnect() {
 	s.stopWaiting()
 	s.Engine.Stop()
+	s.tunnelChanged()
 }
 
 type apiError struct {

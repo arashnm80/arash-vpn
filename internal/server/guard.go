@@ -22,11 +22,20 @@ import (
 type guard struct {
 	op       sync.Mutex // one change at a time
 	resolver *killswitch.Resolver
-	last     *killswitch.Options
+	last     *blocking
 
 	mu     sync.Mutex // guards the fields below
 	active bool
 	err    string
+}
+
+type blocking struct {
+	killswitch.Options
+	// Names are the hosts needed to reach the proxy server: "example.com" for
+	// one name, ".example.com" for everything below it. Windows looks names
+	// up in one shared service, so these cannot be allowed per program.
+	// Instead, Windows sends exactly these lookups to a killswitch.Resolver.
+	Names []string
 }
 
 type guardState struct {
@@ -71,18 +80,23 @@ func (s *Server) block(c *config.Config) error {
 	g.op.Lock()
 	defer g.op.Unlock()
 	was := g.state().Active || killswitch.Active()
-	o := killswitch.Options{
-		Apps:   append(engine.OwnPaths(), s.proxyPrograms(c)...),
-		Tunnel: engine.TunnelPrefixes(),
-		LAN:    c.Settings.BypassLAN,
-		Names:  proxyNames(c),
+	o := blocking{
+		Options: killswitch.Options{
+			Apps:   append(engine.OwnPaths(), s.proxyPrograms(c)...),
+			Tunnel: engine.TunnelPrefixes(),
+			LAN:    c.Settings.BypassLAN,
+		},
+		Names: proxyNames(c),
 	}
 	if g.last != nil && reflect.DeepEqual(*g.last, o) {
 		return nil
 	}
 	err := s.startResolver(o)
 	if err == nil {
-		err = killswitch.Enable(o)
+		err = killswitch.Enable(o.Options)
+	}
+	if err == nil {
+		err = s.setNames(o.Names)
 	}
 	if err != nil {
 		g.last = nil
@@ -100,6 +114,29 @@ func (s *Server) block(c *config.Config) error {
 	return nil
 }
 
+// setNames sends lookups of the proxy server's names to the resolver, unless
+// the tunnel is up: it answers them itself, and keeps apps from any other DNS
+// server, this program's resolver included.
+func (s *Server) setNames(names []string) error {
+	if s.Engine.State().Status == engine.StatusOn {
+		names = nil
+	}
+	return killswitch.SetNames(names)
+}
+
+// tunnelChanged has to be called after the tunnel went up or down.
+func (s *Server) tunnelChanged() {
+	g := &s.guard
+	g.op.Lock()
+	defer g.op.Unlock()
+	if g.last == nil {
+		return
+	}
+	if err := s.setNames(g.last.Names); err != nil {
+		s.Engine.Logs.Add("error", err.Error())
+	}
+}
+
 // unblock lets traffic through again.
 func (s *Server) unblock() error {
 	g := &s.guard
@@ -112,7 +149,7 @@ func (s *Server) unblock() error {
 	return err
 }
 
-func (s *Server) startResolver(o killswitch.Options) error {
+func (s *Server) startResolver(o blocking) error {
 	g := &s.guard
 	if len(o.Names) == 0 {
 		s.stopResolver()
