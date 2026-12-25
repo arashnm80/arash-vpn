@@ -8,12 +8,24 @@ It is one executable of about 20 MB with no installer and no driver to set up. I
 
 ## Get started
 
-1. Download `arash-vpn.exe`: open the latest successful run under **Actions**, then **arash-vpn-windows-x64**. Tagged versions are also under **Releases**.
+1. Download `arash-vpn.exe` from the [latest release](https://github.com/arashnm80/arash-vpn/releases/latest).
 2. Run it. Windows asks for administrator rights, which creating a network adapter needs. The file is not code-signed, so SmartScreen may warn you.
 3. Add your SOCKS5 proxy and press **Test proxy**. The test tells you separately whether TCP and UDP work.
 4. Choose where **Everything else** goes, add rules, and press **Connect**.
 
 Closing the window leaves the app in the notification area. Settings are in `%AppData%\ArashVPN\config.json`; a proxy password is stored there as plain text.
+
+## Updates
+
+The app looks for a new release once a day. When there is one, press **Update now** in the window, or **Update to …** in the tray menu. It downloads the new version (through your proxy if possible), checks it against the SHA-256 that GitHub publishes, replaces itself, restarts and reconnects.
+
+This works without any setup if this repository is public. While it is private, create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) limited to this repository with **Contents: Read-only**, and enter it under **Settings > GitHub access token**. It is stored as plain text in the settings file.
+
+To publish a new version, push a tag. GitHub Actions tests, builds and releases it:
+
+```bash
+git tag v1.0.1 && git push origin v1.0.1
+```
 
 ## Use it with PattN or v2rayN
 

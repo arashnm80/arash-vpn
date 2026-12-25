@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/arashnm80/arash-vpn/internal/config"
+	"github.com/arashnm80/arash-vpn/internal/fetch"
 )
 
 const (
@@ -61,15 +62,10 @@ func (g *geoStore) ensure(ctx context.Context, tags []string, proxies []config.P
 
 // download tries each proxy first, then a direct connection.
 func (g *geoStore) download(ctx context.Context, tag string, proxies []config.Proxy) error {
-	routes := make([]func(*http.Request) (*url.URL, error), 0, len(proxies)+1)
-	for _, p := range proxies {
-		routes = append(routes, http.ProxyURL(p.URL()))
-	}
-	routes = append(routes, http.ProxyFromEnvironment)
 	var last error
-	for _, route := range routes {
-		tr := &http.Transport{Proxy: route, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 10 * time.Second, DisableKeepAlives: true}
-		last = g.fetch(ctx, &http.Client{Transport: tr, Timeout: 30 * time.Second}, tag)
+	for _, client := range fetch.Clients(proxies) {
+		client.Timeout = 30 * time.Second
+		last = g.fetch(ctx, client, tag)
 		if last == nil || errors.Is(last, errNoSuchList) || ctx.Err() != nil {
 			return last
 		}

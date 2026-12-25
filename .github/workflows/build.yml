@@ -25,6 +25,9 @@ jobs:
       - name: Build
         run: |
           VERSION="$([[ "$GITHUB_REF" == refs/tags/* ]] && echo "$GITHUB_REF_NAME" || echo "${GITHUB_SHA::7}")"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then # the version shown in Explorer
+            go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64 --file-version "${VERSION#v}" --product-version "${VERSION#v}"
+          fi
           go build -tags with_gvisor -trimpath -ldflags "-s -w -checklinkname=0 -H=windowsgui -X main.version=$VERSION" -o dist/arash-vpn.exe .
           go build -o e2e.exe ./cmd/e2e
           ls -l dist
@@ -64,3 +67,42 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" arash-vpn.exe --repo "$GITHUB_REPOSITORY" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+  verify-update:
+    # An older build installs the release that was just published.
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - shell: pwsh
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          go build -tags with_gvisor -ldflags "-s -w -checklinkname=0 -H=windowsgui -X main.version=v0.0.1" -o app/arash-vpn.exe .
+          $dir = "$env:RUNNER_TEMP\data"
+          New-Item -ItemType Directory $dir | Out-Null
+          @{ default = @{ action = "direct" }; settings = @{ remoteDns = "1.1.1.1"; updateToken = $env:TOKEN } } | ConvertTo-Json | Set-Content "$dir\config.json"
+          Start-Process app/arash-vpn.exe -ArgumentList "--dir", $dir
+          Start-Sleep 5
+          $s = Get-Content "$dir\session.json" | ConvertFrom-Json
+          $h = @{ "X-Token" = $s.token }
+          $api = "http://$($s.host)/api"
+          "before: $((Invoke-RestMethod "$api/state" -Headers $h).update.current)"
+          Invoke-RestMethod "$api/update/install" -Method Post -Headers $h | Out-Null
+          $now = ""
+          foreach ($i in 1..60) {
+            Start-Sleep 1
+            try { $u = (Invoke-RestMethod "$api/state" -Headers $h -TimeoutSec 5).update; $now = $u.current } catch { continue }
+            if ($u.error) { throw $u.error }
+            if ($now -eq $env:GITHUB_REF_NAME) { break }
+          }
+          "after: $now"
+          if ($now -ne $env:GITHUB_REF_NAME) { throw "the app did not update" }
+          Start-Sleep 5
+          if (Test-Path app/arash-vpn.exe.old) { throw "the old version was left behind" }
+          Invoke-RestMethod "$api/quit" -Method Post -Headers $h | Out-Null

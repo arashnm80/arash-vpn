@@ -81,11 +81,15 @@ function saveOrToast(change, message) {
   save(change, message).catch(e => { toast(upperFirst(e.message)); render() })
 }
 
+let version = null // of the app this page came from
 async function refresh() {
   try {
     state = await api('GET', 'state')
+    version ??= state.update.current
+    if (version !== state.update.current) location.reload() // the app was updated under this window
   } catch (e) {
-    state = { status: 'gone', error: e.message }
+    // During an update the app is away for a moment.
+    state = installing ? { status: 'gone', update: { busy: true, progress: 100 } } : { status: 'gone', error: e.message }
   }
   const now = Date.now()
   if (state.status === 'on') {
@@ -118,6 +122,13 @@ function renderStatus() {
   power.disabled = state.status === 'gone' || (busy && !trying)
 
   const notices = []
+  const u = state.update || {}
+  if (u.error) installing = false
+  if (u.busy || installing) notices.push(h('div', { className: 'notice' }, h('span', {},
+    u.progress < 100 ? `Downloading the update: ${u.progress || 0}%` : 'Installing the update. The app restarts by itself.')))
+  else if (u.latest) notices.push(h('div', { className: u.error ? 'notice bad' : 'notice' },
+    h('span', {}, u.error ? 'The update failed: ' + u.error : `Version ${u.latest.slice(1)} is available. Updating takes a moment and reconnects.`),
+    h('button', { className: 'button', onclick: installUpdate }, u.error ? 'Try again' : 'Update now')))
   if (state.error) notices.push(h('div', { className: 'notice bad' }, h('span', {}, upperFirst(state.error))))
   if (state.pending) notices.push(h('div', { className: 'notice' },
     h('span', {}, 'Your changes are saved but not in use yet. Applying them reconnects, which restarts open downloads and calls.'),
@@ -129,6 +140,23 @@ function renderStatus() {
     $('#notices').dataset.text = text
     $('#notices').replaceChildren(...notices)
   }
+}
+
+let installing = false
+async function installUpdate() {
+  installing = true
+  state.update = { ...state.update, error: '', busy: true, progress: 0 }
+  renderStatus()
+  try { await api('POST', 'update/install') } catch (e) { installing = false; toast(e.message) }
+}
+
+async function checkUpdate() {
+  toast('Checking for updates')
+  try {
+    const u = await api('POST', 'update/check')
+    toast(u.latest ? `Version ${u.latest.slice(1)} is available` : 'You have the latest version')
+  } catch (e) { toast(upperFirst(e.message)) }
+  refresh()
 }
 
 async function connect() {
@@ -458,6 +486,10 @@ function viewSettings() {
     set('DNS server', 'Looks up names through the proxy. Domains with a Direct rule use your normal DNS.', h('input', {
       value: s.remoteDns, spellcheck: false, 'aria-label': 'DNS server', onchange: e => saveOrToast(c => { c.settings.remoteDns = e.target.value }, 'DNS server saved') })),
     set('Log detail', 'More detail helps to find a problem and costs a little speed.', level),
+    set('Check for updates', `This is version ${version.replace(/^v/, '')}. While on, the app looks for a new version once a day.`, toggle('checkUpdate', 'Check for updates')),
+    set('GitHub access token', 'Only needed while the app’s GitHub repository is private. Use a fine-grained token that can only read this repository’s contents.', h('input', {
+      type: 'password', value: s.updateToken || '', autocomplete: 'off', 'aria-label': 'GitHub access token', onchange: e => saveOrToast(c => { c.settings.updateToken = e.target.value }, 'Token saved') })),
+    set('Look for a new version now', 'If there is one, a button to install it appears at the top.', h('button', { className: 'button', onclick: checkUpdate }, 'Check now')),
     set('Quit', 'Disconnects and closes the app.', h('button', { className: 'button danger', onclick: async () => { await api('POST', 'quit').catch(() => {}); refresh() } }, 'Quit Arash VPN')))]
 }
 

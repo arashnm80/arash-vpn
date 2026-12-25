@@ -25,11 +25,10 @@ func call(t *testing.T, s *Server, method, path, token, host, body string) int {
 
 func TestAccessControl(t *testing.T) {
 	dir := t.TempDir()
-	s, err := Start(dir)
+	s, _, err := Start(dir, "test", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
 	if got := call(t, s, "GET", "/api/state", "", "", ""); got != 401 {
 		t.Error("no token:", got)
 	}
@@ -48,4 +47,14 @@ func TestAccessControl(t *testing.T) {
 	if url, ok := Running(dir); !ok || url != s.URL() {
 		t.Error("running instance not found")
 	}
+
+	// After an update the new version answers at the same address.
+	url := s.URL()
+	s.restart = &Restart{}
+	s.Close()
+	next, resumed, err := Start(dir, "test2", true)
+	if err != nil || !resumed || next.URL() != url {
+		t.Fatal("the session was not resumed", err)
+	}
+	next.Close()
 }

@@ -22,8 +22,10 @@ import (
 
 	"github.com/arashnm80/arash-vpn/internal/config"
 	"github.com/arashnm80/arash-vpn/internal/engine"
+	"github.com/arashnm80/arash-vpn/internal/fetch"
 	"github.com/arashnm80/arash-vpn/internal/platform"
 	"github.com/arashnm80/arash-vpn/internal/proxytest"
+	"github.com/arashnm80/arash-vpn/internal/update"
 )
 
 //go:embed web
@@ -31,17 +33,20 @@ var web embed.FS
 
 type Server struct {
 	Engine *engine.Engine
+	Update *update.Updater
 	Quit   chan struct{}
 
 	dir   string
 	token string
 	host  string
+	http  *http.Server
 
 	mu      sync.Mutex
 	cfg     *config.Config
 	applied []byte             // the config the tunnel was started with
 	waiting context.CancelFunc // stops the start-up connection loop
 	quit    sync.Once
+	restart *Restart
 }
 
 func (s *Server) configPath() string { return filepath.Join(s.dir, "config.json") }
@@ -52,6 +57,9 @@ type sessionFile struct {
 	Host  string `json:"host"`
 	Token string `json:"token"`
 }
+
+// Restart says how to come back after an update.
+type Restart struct{ Connect bool }
 
 // Running returns the page of an instance that is already running, if any.
 func Running(dir string) (string, bool) {
@@ -73,37 +81,107 @@ func Running(dir string) (string, bool) {
 	return "http://" + f.Host + "/#" + f.Token, resp.StatusCode == http.StatusOK
 }
 
-// Start loads the config and serves the control page on a loopback port.
-func Start(dir string) (*Server, error) {
-	s := &Server{Engine: engine.New(dir), Quit: make(chan struct{}), dir: dir}
+// Start loads the config and serves the control page on a loopback port. With
+// resume it takes over the address and token of the instance that just ended,
+// so that a window left open carries on; resumed tells if that worked.
+func Start(dir, version string, resume bool) (s *Server, resumed bool, err error) {
+	s = &Server{Engine: engine.New(dir), Update: update.New(version), Quit: make(chan struct{}), dir: dir}
 	cfg, err := config.Load(s.configPath())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	s.cfg = cfg
 	raw := make([]byte, 24)
 	rand.Read(raw)
 	s.token = hex.EncodeToString(raw)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
+	var l net.Listener
+	if resume {
+		var old sessionFile
+		data, _ := os.ReadFile(sessionPath(dir))
+		if json.Unmarshal(data, &old) == nil && len(old.Token) == len(s.token) {
+			if l, err = net.Listen("tcp", old.Host); err == nil {
+				s.token, resumed = old.Token, true
+			}
+		}
+	}
+	if !resumed {
+		if l, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return nil, false, err
+		}
 	}
 	s.host = l.Addr().String()
 	data, _ := json.Marshal(sessionFile{s.host, s.token})
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := os.WriteFile(sessionPath(dir), data, 0o600); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
-	go srv.Serve(l)
-	return s, nil
+	s.http = &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	go s.http.Serve(l)
+	go s.Update.Cleanup()
+	go s.watchUpdates()
+	return s, resumed, nil
 }
 
 func (s *Server) Close() {
 	s.Disconnect()
-	os.Remove(sessionPath(s.dir))
+	s.http.Close()
+	if s.Restarting() == nil { // a new version picks the session up
+		os.Remove(sessionPath(s.dir))
+	}
+}
+
+// Restarting is non-nil when the app should start again after it has closed.
+func (s *Server) Restarting() *Restart {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.restart
+}
+
+func (s *Server) updateSource() ([]*http.Client, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fetch.Clients(s.cfg.Proxies), s.cfg.Settings.UpdateToken
+}
+
+// watchUpdates looks for a new version shortly after the start and then daily.
+func (s *Server) watchUpdates() {
+	timer := time.NewTimer(20 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-s.Quit:
+			return
+		case <-timer.C:
+		}
+		s.mu.Lock()
+		wanted := s.cfg.Settings.CheckUpdate
+		s.mu.Unlock()
+		if wanted {
+			clients, token := s.updateSource()
+			if err := s.Update.Check(context.Background(), clients, token); err != nil {
+				s.Engine.Logs.Add("info", "Checking for updates: "+err.Error())
+			}
+		}
+		timer.Reset(24 * time.Hour)
+	}
+}
+
+// InstallUpdate installs the latest version and restarts into it, connected
+// if the app is connected now.
+func (s *Server) InstallUpdate() error {
+	clients, token := s.updateSource()
+	if err := s.Update.Install(context.Background(), clients, token); err != nil {
+		s.Engine.Logs.Add("error", "Update: "+err.Error())
+		return err
+	}
+	on := s.Engine.State().Status != engine.StatusOff
+	s.mu.Lock()
+	s.restart = &Restart{Connect: on || s.waiting != nil}
+	s.mu.Unlock()
+	s.RequestQuit()
+	return nil
 }
 
 func (s *Server) RequestQuit() { s.quit.Do(func() { close(s.Quit) }) }
@@ -117,6 +195,8 @@ func (s *Server) AutoConnect() bool {
 func fingerprint(c *config.Config) []byte {
 	copied := *c
 	copied.Settings.AutoConnect = false
+	copied.Settings.CheckUpdate = false
+	copied.Settings.UpdateToken = ""
 	data, _ := json.Marshal(copied)
 	return data
 }
@@ -208,8 +288,9 @@ func (s *Server) handler() http.Handler {
 			Pending bool `json:"pending"`
 			Waiting bool `json:"waiting"`
 			// SystemProxy is set when Windows sends apps to a proxy directly.
-			SystemProxy string `json:"systemProxy,omitempty"`
-		}{st, pending, waiting, platform.SystemProxy()})
+			SystemProxy string        `json:"systemProxy,omitempty"`
+			Update      update.Status `json:"update"`
+		}{st, pending, waiting, platform.SystemProxy(), s.Update.Status()})
 	})
 	api.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -292,6 +373,18 @@ func (s *Server) handler() http.Handler {
 			return
 		}
 		reply(w, autostart{platform.AutostartSupported(), platform.AutostartEnabled()})
+	})
+	api.HandleFunc("POST /api/update/check", func(w http.ResponseWriter, r *http.Request) {
+		clients, token := s.updateSource()
+		if err := s.Update.Check(r.Context(), clients, token); err != nil {
+			fail(w, http.StatusBadGateway, err)
+			return
+		}
+		reply(w, s.Update.Status())
+	})
+	api.HandleFunc("POST /api/update/install", func(w http.ResponseWriter, r *http.Request) {
+		go s.InstallUpdate() // progress and errors are part of the state
+		reply(w, struct{}{})
 	})
 	api.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, struct{}{})

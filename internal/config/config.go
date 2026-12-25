@@ -71,6 +71,8 @@ type Settings struct {
 	RemoteDNS   string `json:"remoteDns"`
 	AutoConnect bool   `json:"autoConnect"`
 	LogLevel    string `json:"logLevel"`
+	CheckUpdate bool   `json:"checkUpdate"`
+	UpdateToken string `json:"updateToken,omitempty"` // GitHub token, for a private repository
 }
 
 type Config struct {
@@ -86,9 +88,10 @@ func Default() *Config {
 		Rules:   []Rule{},
 		Default: Target{Action: ActionProxy},
 		Settings: Settings{
-			BypassLAN: true,
-			RemoteDNS: "https://1.1.1.1/dns-query",
-			LogLevel:  "warn",
+			BypassLAN:   true,
+			RemoteDNS:   "https://1.1.1.1/dns-query",
+			LogLevel:    "warn",
+			CheckUpdate: true,
 		},
 	}
 }
@@ -191,6 +194,7 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("unknown log level %q", c.Settings.LogLevel)
 	}
+	c.Settings.UpdateToken = strings.TrimSpace(c.Settings.UpdateToken)
 	_, err := ParseDNS(c.Settings.RemoteDNS)
 	return err
 }

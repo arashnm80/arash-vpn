@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 
@@ -22,12 +23,13 @@ func main() {
 	connect := flag.Bool("connect", false, "connect at start")
 	dir := flag.String("dir", "", "folder for settings (default: the user's application data)")
 	showVersion := flag.Bool("version", false, "print the version")
+	resume := flag.Bool("resume", false, "continue after an update (used by the app itself)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
 		return
 	}
-	if err := run(*dir, *minimized, *headless, *connect); err != nil {
+	if err := run(*dir, *minimized, *headless, *connect, *resume); err != nil {
 		if *headless {
 			fmt.Fprintln(os.Stderr, err)
 		} else {
@@ -37,14 +39,14 @@ func main() {
 	}
 }
 
-func run(dir string, minimized, headless, connect bool) error {
+func run(dir string, minimized, headless, connect, resume bool) error {
 	if dir == "" {
 		var err error
 		if dir, err = config.Dir(); err != nil {
 			return err
 		}
 	}
-	if url, ok := server.Running(dir); ok {
+	if url, ok := server.Running(dir); ok && !resume {
 		if minimized || headless {
 			return nil
 		}
@@ -53,11 +55,16 @@ func run(dir string, minimized, headless, connect bool) error {
 	if !platform.Elevated() {
 		return fmt.Errorf("Arash VPN needs administrator rights to create the network adapter")
 	}
-	s, err := server.Start(dir)
+	s, resumed, err := server.Start(dir, version, resume)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
+	defer func() {
+		s.Close()
+		if r := s.Restarting(); r != nil {
+			restart(s, r.Connect)
+		}
+	}()
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -73,9 +80,22 @@ func run(dir string, minimized, headless, connect bool) error {
 		<-s.Quit
 		return nil
 	}
-	if !minimized {
+	if !minimized && !resumed {
 		platform.OpenUI(s.URL())
 	}
 	desktop.Run(s)
 	return nil
+}
+
+// restart runs the newly installed version with the same options.
+func restart(s *server.Server, connect bool) {
+	args := append(os.Args[1:len(os.Args):len(os.Args)], "--resume", fmt.Sprintf("--connect=%t", connect))
+	start := func() error {
+		cmd := exec.Command(s.Update.Exe(), args...)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		return cmd.Start()
+	}
+	if start() != nil && s.Update.Rollback() == nil {
+		start()
+	}
 }
