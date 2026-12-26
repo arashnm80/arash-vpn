@@ -154,6 +154,7 @@ func Start(dir, version string, resume bool) (s *Server, resumed bool, err error
 	go s.watchUpdates()
 	s.runShares(cfg)
 	go s.watch()
+	go s.answering()
 	return s, resumed, nil
 }
 

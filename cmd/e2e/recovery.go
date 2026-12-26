@@ -146,7 +146,7 @@ func runRecovery(app string, online bool) error {
 		var s struct{ Status string }
 		out, err := call("GET", "/api/state")
 		if err != nil {
-			return "not running"
+			return "not running: " + err.Error()
 		}
 		json.Unmarshal([]byte(out), &s)
 		return s.Status
@@ -225,7 +225,7 @@ func runRecovery(app string, online bool) error {
 		ended = make(chan error, 1)
 		go func() { ended <- cmd.Wait() }()
 		for range 75 {
-			if status() != "not running" {
+			if !strings.HasPrefix(status(), "not running") {
 				return nil
 			}
 			time.Sleep(200 * time.Millisecond)

@@ -72,7 +72,7 @@ jobs:
           try { [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $b.Size); $shot.Save("$PWD\screen.png") } catch { "no screenshot: $_" }
           "memory: {0:N0} MB private" -f ((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
           Invoke-RestMethod "http://$($s.host)/api/quit" -Method Post -Headers $h | Out-Null
-          if (-not $app.WaitForExit(10000)) { throw "the app did not quit" }
+          if (-not $app.WaitForExit(10000)) { Start-Sleep 15; Get-Content "$dir\crash.log"; throw "the app did not quit" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -137,7 +137,7 @@ jobs:
           go-version-file: go.mod
       - run: CGO_ENABLED=1 go test -race -c -o share.test ./internal/share
       - run: ./share.test -test.v -test.count=3
-      - run: sudo --preserve-env=NEED_SSHD ./share.test -test.v -test.count=3
+      - run: sudo --preserve-env=NEED_SSHD env -u SUDO_USER ./share.test -test.v -test.count=3
   killswitch:
     strategy:
       fail-fast: false

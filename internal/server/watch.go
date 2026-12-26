@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/arashnm80/arash-vpn/internal/engine"
@@ -29,7 +32,7 @@ func (s *Server) want(on bool) {
 }
 
 // timing is a variable for the tests.
-var timing = struct{ tick, asleep time.Duration }{5 * time.Second, 15 * time.Second}
+var timing = struct{ tick, asleep, answer, quit time.Duration }{5 * time.Second, 15 * time.Second, 5 * time.Second, 20 * time.Second}
 
 // watch repairs what sleep, new networks and other programs break.
 func (s *Server) watch() {
@@ -86,10 +89,45 @@ func (s *Server) broken() string {
 	return ""
 }
 
+// answering makes sure that the app still answers its own window. If not, for
+// example because its network handles are broken, only a new process helps.
+func (s *Server) answering() {
+	client := &http.Client{Timeout: timing.answer, Transport: &http.Transport{DisableKeepAlives: true}}
+	failures := 0
+	for {
+		select {
+		case <-s.Quit:
+			// Closing everything takes a second or two.
+			time.AfterFunc(timing.quit, s.stuck)
+			return
+		case <-time.After(timing.tick):
+		}
+		req, _ := http.NewRequest("GET", "http://"+s.host+"/api/state", nil)
+		req.Header.Set("X-Token", s.token)
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+			failures = 0
+			continue
+		}
+		if failures++; failures == 3 {
+			fmt.Fprintln(os.Stderr, err)
+			s.stuck()
+		}
+	}
+}
+
+// dump writes down what every part of the app is doing.
+func dump(reason string) {
+	buf := make([]byte, 1<<20)
+	fmt.Fprintf(os.Stderr, "%s: %s\n%s\n", time.Now().UTC().Format(time.DateTime), reason, buf[:runtime.Stack(buf, true)])
+}
+
 // ExitStuck asks the supervisor for a new process.
 const ExitStuck = 3
 
 func (s *Server) stuck() {
+	dump("the app is stuck")
 	select {
 	case <-s.Quit:
 		if s.Restarting() == nil {
