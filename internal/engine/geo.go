@@ -30,6 +30,8 @@ type geoStore struct{ dir string }
 
 func (g *geoStore) path(tag string) string { return filepath.Join(g.dir, tag+".srs") }
 
+var errBusy = errors.New("the server is busy")
+
 func geoURL(tag string) string {
 	repo := "sing-geosite"
 	if strings.HasPrefix(tag, "geoip-") {
@@ -84,11 +86,23 @@ func (g *geoStore) ensure(ctx context.Context, tags []string, proxies []config.P
 // download tries each proxy first, then a direct connection.
 func (g *geoStore) download(ctx context.Context, tag string, proxies []config.Proxy) error {
 	var last error
-	for _, client := range fetch.Clients(proxies) {
-		client.Timeout = 30 * time.Second
-		last = g.fetch(ctx, client, tag)
-		if last == nil || errors.Is(last, errNoSuchList) || ctx.Err() != nil {
-			return last
+	for try := range 3 { // GitHub is sometimes busy for a moment
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return last
+			case <-time.After(2 * time.Second):
+			}
+		}
+		for _, client := range fetch.Clients(proxies) {
+			client.Timeout = 30 * time.Second
+			last = g.fetch(ctx, client, tag)
+			if last == nil || errors.Is(last, errNoSuchList) || ctx.Err() != nil {
+				return last
+			}
+		}
+		if !errors.Is(last, errBusy) {
+			break
 		}
 	}
 	return last
@@ -106,6 +120,9 @@ func (g *geoStore) fetch(ctx context.Context, client *http.Client, tag string) e
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return errNoSuchList
+	}
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return fmt.Errorf("%w (%s)", errBusy, resp.Status)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("the server answered %s", resp.Status)

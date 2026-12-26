@@ -50,7 +50,7 @@ func stun(conn *net.UDPConn, server *net.UDPAddr) (string, error) {
 
 // runRecovery breaks things under a running app and measures how long it
 // takes until everything works again, without anyone touching the app.
-func runRecovery(app string, online bool) error {
+func runRecovery(app string, online bool, rounds int) error {
 	tmp, err := os.MkdirTemp("", "arash-recovery-*")
 	if err != nil {
 		return err
@@ -260,10 +260,16 @@ func runRecovery(app string, online bool) error {
 	}
 	recovers("25 s asleep", 30*time.Second)
 
-	if err := breakTunnel(); err != nil {
-		return err
+	for range rounds {
+		pid := session.PID
+		if err := breakTunnel(); err != nil {
+			return err
+		}
+		recovers("the network adapter of the tunnel fails", 90*time.Second)
+		if session.PID != pid {
+			fmt.Println("     with a new process")
+		}
 	}
-	recovers("the network adapter of the tunnel fails", 45*time.Second)
 
 	if online && runtime.GOOS == "windows" {
 		out, err := loseNetwork(15 * time.Second)

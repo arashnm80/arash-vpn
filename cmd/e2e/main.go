@@ -48,7 +48,7 @@ func main() {
 			return
 		}
 	}
-	rounds := flag.Int("rounds", 1, "how often to repeat the parts of -killswitch that look for leaks")
+	rounds := flag.Int("rounds", 1, "how often to repeat the parts of -killswitch that look for leaks, and the adapter failures of -recovery")
 	killSwitch := flag.Bool("killswitch", false, "test that nothing leaves outside the tunnel (Windows only)")
 	app := flag.String("app", "", "arash-vpn executable")
 	online := flag.Bool("online", false, "also test against the real internet")
@@ -60,7 +60,7 @@ func main() {
 		test = func() error { return runKillSwitch(*app, *rounds) }
 	}
 	if *recovery {
-		test = func() error { return runRecovery(*app, *online) }
+		test = func() error { return runRecovery(*app, *online, *rounds) }
 	}
 	if *cores != "" {
 		test = func() error { return runCores(*app, *cores) }
