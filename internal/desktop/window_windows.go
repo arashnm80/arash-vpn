@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -14,6 +15,10 @@ var (
 	windowDPI    = user32.NewProc("GetDpiForWindow")
 	windowClass  = windows.StringToUTF16Ptr("Chrome_WidgetWin_1")
 	windowTitle  = windows.StringToUTF16Ptr("Arash VPN")
+	createWindow = user32.NewProc("CreateWindowExW")
+	killWindow   = user32.NewProc("DestroyWindow")
+	notifyIcon   = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconW")
+	staticClass  = windows.StringToUTF16Ptr("STATIC")
 	iconResource = windows.StringToUTF16Ptr("APP")
 )
 
@@ -54,4 +59,35 @@ func (w windowIcons) update() {
 			}
 		}
 	}
+}
+
+// trayReady adds an invisible icon for a moment, to see whether that works.
+func trayReady() bool {
+	runtime.LockOSThread() // a window can only be removed by its own thread
+	defer runtime.UnlockOSThread()
+	window, _, _ := createWindow.Call(0, uintptr(unsafe.Pointer(staticClass)), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	if window == 0 {
+		return true // the library will say what is wrong
+	}
+	defer killWindow.Call(window)
+	icon := struct { // NOTIFYICONDATAW
+		size            uint32
+		window          uintptr
+		id, flags, call uint32
+		icon            uintptr
+		tip             [128]uint16
+		state, mask     uint32
+		info            [256]uint16
+		version         uint32
+		title           [64]uint16
+		infoFlags       uint32
+		guid            windows.GUID
+		balloon         uintptr
+	}{window: window, id: 1}
+	icon.size = uint32(unsafe.Sizeof(icon))
+	added, _, _ := notifyIcon.Call(0, uintptr(unsafe.Pointer(&icon)))
+	if added != 0 {
+		notifyIcon.Call(2, uintptr(unsafe.Pointer(&icon)))
+	}
+	return added != 0
 }

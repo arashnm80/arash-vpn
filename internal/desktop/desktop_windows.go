@@ -3,6 +3,7 @@ package desktop
 
 import (
 	_ "embed"
+	"runtime"
 	"time"
 
 	"fyne.io/systray"
@@ -19,6 +20,41 @@ var iconOff []byte
 
 // Run shows the tray icon and blocks until the user quits.
 func Run(s *server.Server) {
+	go func() {
+		icons := windowIcons{}
+		for {
+			select {
+			case <-s.Quit:
+				return
+			case <-time.After(time.Second):
+				icons.update()
+			}
+		}
+	}()
+	// Right after signing in, the taskbar may take a while to accept icons.
+	// The library would give up at the first refusal.
+	for !trayReady() {
+		select {
+		case <-s.Quit:
+			return
+		case <-time.After(time.Second):
+		}
+	}
+	ended := make(chan struct{})
+	go func() {
+		runtime.LockOSThread() // its window belongs to one thread
+		tray(s)
+		close(ended)
+	}()
+	<-s.Quit
+	systray.Quit()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+	}
+}
+
+func tray(s *server.Server) {
 	systray.Run(func() {
 		systray.SetIcon(iconOff)
 		systray.SetTooltip("Arash VPN: off")
@@ -36,7 +72,6 @@ func Run(s *server.Server) {
 			last, offered, blocking := engine.StatusOff, "", false
 			tick := time.NewTicker(time.Second)
 			defer tick.Stop()
-			icons := windowIcons{}
 			for {
 				select {
 				case <-show.ClickedCh:
@@ -70,10 +105,8 @@ func Run(s *server.Server) {
 						}
 					}()
 				case <-s.Quit:
-					systray.Quit()
 					return
 				case <-tick.C:
-					icons.update()
 				}
 				if latest := s.Update.Status().Latest; latest != offered {
 					offered = latest
