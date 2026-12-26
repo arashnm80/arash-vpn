@@ -243,7 +243,7 @@ func (e *Engine) inspect(ctx context.Context, proxies []config.Proxy) (environme
 			continue
 		}
 		e.Logs.Add("info", "Keeping the proxy program out of the tunnel: "+path)
-		env.bypassPaths = append(env.bypassPaths, path)
+		env.bypassPaths = append(env.bypassPaths, WithCores(path)...)
 	}
 	return env, nil
 }

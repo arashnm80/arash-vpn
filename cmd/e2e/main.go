@@ -53,6 +53,7 @@ func main() {
 	app := flag.String("app", "", "arash-vpn executable")
 	online := flag.Bool("online", false, "also test against the real internet")
 	recovery := flag.Bool("recovery", false, "test that connections come back after crashes, sleep and network changes")
+	cores := flag.String("cores", "", "folder with v2rayN's cores (its bin folder): test with those as the proxy")
 	flag.Parse()
 	test := func() error { return run(*app, *online) }
 	if *killSwitch {
@@ -60,6 +61,9 @@ func main() {
 	}
 	if *recovery {
 		test = func() error { return runRecovery(*app, *online) }
+	}
+	if *cores != "" {
+		test = func() error { return runCores(*app, *cores) }
 	}
 	if err := test(); err != nil {
 		fmt.Println("E2E FAILED:", err)

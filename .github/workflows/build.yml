@@ -82,6 +82,14 @@ jobs:
         run: |
           go build -tags with_gvisor -trimpath -ldflags "-s -w -checklinkname=0 -H=windowsgui" -o dist/arash-vpn.exe .
           go build -o e2e.exe ./cmd/e2e
+      - name: Works with the cores of v2rayN
+        timeout-minutes: 5
+        run: |
+          curl -fsSL --retry 3 -o v2rayN.zip https://github.com/2dust/v2rayN/releases/latest/download/v2rayN-windows-64.zip
+          7z x -y -ov2rayN v2rayN.zip > /dev/null
+          BIN=$(dirname "$(dirname "$(find v2rayN -iname xray.exe | head -1)")")
+          ls "$BIN" "$BIN"/*/*.exe
+          ./e2e.exe -cores "$BIN" -app dist/arash-vpn.exe
       - name: Everything comes back by itself
         timeout-minutes: 10
         run: ./e2e.exe -recovery -online -app dist/arash-vpn.exe > recovery.log 2>&1 # GitHub is out of reach for a moment

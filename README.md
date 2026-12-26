@@ -25,12 +25,14 @@ To publish a new version, open [the Build workflow](https://github.com/arashnm80
 
 ## Use it with PattN or v2rayN
 
-1. In PattN, choose **Clear system proxy**, and keep PattN's own **TUN mode off**. With the system proxy on, browsers talk to PattN directly and your rules never see their traffic.
+Both work the same way; where these steps say PattN, v2rayN has the same settings. You can switch from one to the other while connected.
+
+1. In PattN, choose **Clear system proxy**, and keep PattN's own **TUN mode off**. With the system proxy on, browsers talk to PattN directly and your rules never see their traffic. A browser with a **Go direct** rule would then use PattN too.
 2. Make sure UDP is enabled in PattN's core settings.
 3. In Arash VPN, add the proxy `127.0.0.1`, port `10808` (PattN's local mixed or SOCKS port; check it in PattN's settings).
 4. If your server is reached by name rather than IP address, enter that name under **Server names used by the proxy program**. Without it, PattN may be unable to find its server again after a disconnect.
 
-The program that provides a local proxy is detected and kept out of the tunnel, so its traffic does not loop.
+The program that provides a local proxy is detected and kept out of the tunnel, so its traffic does not loop. The same goes for the other cores in the `bin` folder of PattN or v2rayN, as some servers need two of them.
 
 To send only some apps through PattN, set **Everything else** to **Direct** and add a **Use proxy** rule with those apps. For the opposite, set it to the proxy and add **Go direct** rules.
 

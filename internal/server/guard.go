@@ -230,7 +230,7 @@ func (s *Server) proxyPrograms(c *config.Config) []string {
 		}
 		if path != "" {
 			current[p.Address()] = path
-			out = append(out, path)
+			out = append(out, engine.WithCores(path)...)
 		}
 	}
 	if !reflect.DeepEqual(known, current) {
