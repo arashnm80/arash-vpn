@@ -25,7 +25,7 @@ type Resolver struct {
 }
 
 func StartResolver(tunnel []netip.Prefix) (*Resolver, error) {
-	return startResolver(ResolverAddress.String(), func() []netip.AddrPort { return systemServers(tunnel) })
+	return startResolver(ResolverAddress.String(), func() []netip.AddrPort { return SystemServers(tunnel) })
 }
 
 func startResolver(address string, servers func() []netip.AddrPort) (*Resolver, error) {

@@ -319,8 +319,8 @@ func reloadDNS() {
 	windnsapi.FlushResolverCache()
 }
 
-// systemServers returns the DNS servers of the real network adapters.
-func systemServers(tunnel []netip.Prefix) []netip.AddrPort {
+// SystemServers returns the DNS servers of the real network adapters.
+func SystemServers(tunnel []netip.Prefix) []netip.AddrPort {
 	size := uint32(16 << 10)
 	var buf []byte
 	for range 4 {

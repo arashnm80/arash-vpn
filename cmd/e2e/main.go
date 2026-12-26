@@ -392,6 +392,11 @@ func run(app string, online bool) error {
 	defer func() { socks.Process.Kill(); socks.Wait() }()
 	socksLog := func() string { b, _ := os.ReadFile(log.Name()); return string(b) }
 
+	sshd, cleanSSH, err := startSSH()
+	if err != nil {
+		return err
+	}
+	defer cleanSSH()
 	dir := filepath.Join(tmp, "data")
 	os.MkdirAll(dir, 0o700)
 	cfg := `{
@@ -406,8 +411,12 @@ func run(app string, online bool) error {
 	    {"id":"6","enabled":` + fmt.Sprint(online) + `,"name":"iran","countries":["IR"],"action":"block"},
 	    {"id":"7","enabled":true,"name":"direct site","domains":["github.com"],"action":"direct"}
 	  ],
+	  "shares": [
+	    {"id":"d","enabled":true,"server":"ssh://tester@` + sshd.address + `","port":18091,"exit":"direct"},
+	    {"id":"v","enabled":true,"server":"ssh://tester@` + sshd.address + `","port":18092,"exit":"proxy","proxyId":"p"}
+	  ],
 	  "default": {"action":"proxy"},
-	  "settings": {"bypassLan":true,"remoteDns":"tcp://198.51.100.53","logLevel":"info"}
+	  "settings": {"bypassLan":true,"remoteDns":"tcp://198.51.100.53","logLevel":"info","directPort":18090}
 	}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfg), 0o600); err != nil {
 		return err
@@ -492,6 +501,36 @@ func run(app string, online bool) error {
 	refused("proxy with UDP off blocks UDP", get("AppProxied", "udp", "198.51.100.80:5000"))
 	contains("proxy with UDP off passes TCP", get("AppProxied", "tcp", "198.51.100.80:80"), "PROXY tcp")
 
+	working := false
+	shares := ""
+	for end := time.Now().Add(20 * time.Second); !working && time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		var s struct {
+			Shares map[string]struct{ Status, Error string }
+		}
+		out, _ := call("GET", "/api/state")
+		json.Unmarshal([]byte(out), &s)
+		shares = fmt.Sprint(s.Shares)
+		working = s.Shares["d"].Status == "on" && s.Shares["v"].Status == "on" && s.Shares["local"].Status == "on"
+	}
+	check("both shares and the direct proxy run", shares, working)
+	adapter, _, _ := net.SplitHostPort(sshd.address)
+	from, _ := sshd.from.Load().(string)
+	check("SSH goes around the tunnel", from, strings.HasPrefix(from, adapter+":"))
+	reply := through(18092, "http://198.51.100.11")
+	check("the VPN share uses the proxy", reply, strings.Contains(socksLog(), "tcp 198.51.100.11:80"))
+	for port, ip := range map[int]string{18090: "198.51.100.12", 18091: "198.51.100.13"} {
+		notProxied(fmt.Sprintf("port %d goes direct", port), through(port, "http://"+ip))
+		check("proxy never saw "+ip, "", !strings.Contains(socksLog(), ip))
+	}
+	contains("servers can't reach this computer", through(18091, "http://"+session.Host), "host unreachable")
+	contains("nor by its network address", through(18091, "http://"+sshd.address), "host unreachable")
+	if online {
+		for _, port := range []int{18090, 18091} {
+			contains(fmt.Sprintf("port %d reaches the internet by name", port), through(port, "http://example.com"), "HTTP 200")
+		}
+		check("the proxy never saw that name", "", !strings.Contains(socksLog(), "example.com"))
+	}
+
 	call1 := get("AppProxied", "udp", "198.51.100.40:3478,198.51.100.41:19302,wait:198.51.100.40:3478")
 	check("call-like UDP: two peers, 13 s pause", call1, strings.Count(call1, "PROXY udp") == 3)
 	sessions := map[string]bool{} // of the call only; Windows sends UDP of its own
@@ -540,6 +579,14 @@ func run(app string, online bool) error {
 	case <-time.After(15 * time.Second):
 		failed++
 		fmt.Println("FAIL the app did not quit")
+	}
+	for _, port := range []int{18090, 18091, 18092} {
+		time.Sleep(300 * time.Millisecond)
+		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err == nil {
+			c.Close()
+		}
+		check(fmt.Sprintf("port %d is closed after quitting", port), "", err != nil)
 	}
 	if failed > 0 {
 		var lines []struct{ Level, Text string }

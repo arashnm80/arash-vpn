@@ -277,6 +277,7 @@ func (s *Server) setConfig(c *config.Config) error {
 	s.mu.Lock()
 	s.cfg = c
 	s.mu.Unlock()
+	s.runShares(c)
 	if !c.Settings.KillSwitch && s.guard.state().Active {
 		return s.unblock()
 	}

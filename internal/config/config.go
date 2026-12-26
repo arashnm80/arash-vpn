@@ -60,6 +60,18 @@ type Rule struct {
 	ProxyID   string   `json:"proxyId,omitempty"` // empty: the first proxy
 }
 
+// Share offers one of this computer's internet connections as a proxy on a
+// server, over SSH.
+type Share struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Server  string `json:"server"` // as for the ssh command: a name from ~/.ssh/config, user@host, or ssh://user@host:port
+	Port    int    `json:"port"`   // on the server, on 127.0.0.1
+	Exit    string `json:"exit"`   // "direct" or "proxy"
+	ProxyID string `json:"proxyId,omitempty"`
+}
+
 type Target struct {
 	Action  string `json:"action"`
 	ProxyID string `json:"proxyId,omitempty"`
@@ -73,7 +85,9 @@ type Settings struct {
 	LogLevel    string `json:"logLevel"`
 	CheckUpdate bool   `json:"checkUpdate"`
 	// KillSwitch blocks traffic that is not in the tunnel, also when the app is closed.
-	KillSwitch  bool   `json:"killSwitch"`
+	KillSwitch bool `json:"killSwitch"`
+	// DirectPort is a proxy on this computer that always goes direct; 0 is off.
+	DirectPort  int    `json:"directPort,omitempty"`
 	UpdateToken string `json:"updateToken,omitempty"` // GitHub token, for a private repository
 }
 
@@ -81,6 +95,7 @@ type Config struct {
 	Proxies  []Proxy  `json:"proxies"`
 	Rules    []Rule   `json:"rules"`
 	Default  Target   `json:"default"`
+	Shares   []Share  `json:"shares"`
 	Settings Settings `json:"settings"`
 }
 
@@ -88,6 +103,7 @@ func Default() *Config {
 	return &Config{
 		Proxies: []Proxy{},
 		Rules:   []Rule{},
+		Shares:  []Share{},
 		Default: Target{Action: ActionProxy},
 		Settings: Settings{
 			BypassLAN:   true,
@@ -189,6 +205,9 @@ func (c *Config) Validate() error {
 	if err := c.checkTarget(c.Default.Action, c.Default.ProxyID); err != nil {
 		return fmt.Errorf("everything else: %w", err)
 	}
+	if err := c.validateShares(); err != nil {
+		return err
+	}
 	switch c.Settings.LogLevel {
 	case "error", "warn", "info", "debug":
 	case "":
@@ -199,6 +218,60 @@ func (c *Config) Validate() error {
 	c.Settings.UpdateToken = strings.TrimSpace(c.Settings.UpdateToken)
 	_, err := ParseDNS(c.Settings.RemoteDNS)
 	return err
+}
+
+// serverPattern keeps options and shell characters away from the ssh command.
+var serverPattern = regexp.MustCompile(`^(ssh://)?[A-Za-z0-9_][A-Za-z0-9_.@:-]*$`)
+
+func (c *Config) validateShares() error {
+	if c.Shares == nil {
+		c.Shares = []Share{}
+	}
+	if p := c.Settings.DirectPort; p != 0 && (p < 1024 || p > 65535) {
+		return errors.New("the direct proxy needs a port between 1024 and 65535")
+	}
+	for _, p := range c.Proxies {
+		if c.Settings.DirectPort == p.Port && (p.Host == "127.0.0.1" || p.Host == "localhost") {
+			return fmt.Errorf("port %d on this computer already belongs to the proxy %q", p.Port, p.Name)
+		}
+	}
+	ids, ports := map[string]bool{"local": true}, map[string]string{}
+	for i := range c.Shares {
+		s := &c.Shares[i]
+		s.Server, s.Name = strings.TrimSpace(s.Server), strings.TrimSpace(s.Name)
+		if s.Name == "" {
+			s.Name = s.Server
+		}
+		if !idPattern.MatchString(s.ID) || ids[s.ID] {
+			return fmt.Errorf("share %q has a missing or repeated id", s.Name)
+		}
+		ids[s.ID] = true
+		if !serverPattern.MatchString(s.Server) {
+			return fmt.Errorf("share %q needs a server: a name from your SSH settings, or user@host", s.Name)
+		}
+		if s.Port < 1024 || s.Port > 65535 {
+			return fmt.Errorf("share %q needs a port between 1024 and 65535", s.Name)
+		}
+		place := fmt.Sprint(s.Server, " ", s.Port)
+		if other := ports[place]; other != "" {
+			return fmt.Errorf("shares %q and %q use the same port on the same server", other, s.Name)
+		}
+		ports[place] = s.Name
+		switch s.Exit {
+		case ActionDirect:
+			s.ProxyID = ""
+		case ActionProxy:
+			if err := c.checkTarget(s.Exit, s.ProxyID); err != nil {
+				return fmt.Errorf("share %q: %w", s.Name, err)
+			}
+			if _, ok := c.FindProxy(s.ProxyID); !ok {
+				return fmt.Errorf("share %q needs a proxy; add one first", s.Name)
+			}
+		default:
+			return fmt.Errorf("share %q has an unknown exit %q", s.Name, s.Exit)
+		}
+	}
+	return nil
 }
 
 func (p *Proxy) Validate() error {

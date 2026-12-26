@@ -13,4 +13,4 @@ func Enable(Options) error    { return errors.New("blocking traffic is only avai
 func Disable() error          { return nil }
 func SetNames([]string) error { return nil }
 
-func systemServers([]netip.Prefix) []netip.AddrPort { return nil }
+func SystemServers([]netip.Prefix) []netip.AddrPort { return nil }

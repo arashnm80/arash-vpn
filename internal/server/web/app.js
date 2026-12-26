@@ -195,7 +195,7 @@ $('#power').onclick = async () => {
 }
 
 // ---- tabs ----
-const views = { rules: viewRules, connections: viewConnections, proxies: viewProxies, settings: viewSettings, log: viewLog }
+const views = { rules: viewRules, connections: viewConnections, proxies: viewProxies, shares: viewShares, settings: viewSettings, log: viewLog }
 let live = null // refreshes the open tab; null for tabs that do not change by themselves
 
 function show(name) { tab = name; render() }
@@ -475,9 +475,83 @@ function editProxy(index) {
   ], () => save(c => { if (isNew) c.proxies.push(current()); else c.proxies[index] = current() }, 'Proxy saved'),
   !isNew && h('button', { type: 'button', className: 'button danger', onclick: () => {
     if (config.rules.some(r => r.proxyId === p.id) || config.default.proxyId === p.id) return toast('Rules still use this proxy. Change them first.')
+    if (config.shares.some(s => s.proxyId === p.id)) return toast('A share still uses this proxy. Change it first.')
     $('#dialog').close()
     saveOrToast(c => c.proxies.splice(index, 1), 'Proxy deleted')
   } }, 'Delete proxy'))
+}
+
+// ---- shares ----
+const shareStatus = {
+  connecting: ['', 'Connecting'], on: ['direct', 'Working'], waiting: ['block', 'Waiting for the proxy'], failed: ['block', 'Trying again'],
+}
+
+function statusLine(id, enabled) {
+  const line = h('p', { 'aria-live': 'polite' })
+  return { line, draw() {
+    const s = (state.shares || {})[id]
+    const [cls, text] = !enabled || !s ? ['hint', 'Off'] : shareStatus[s.status]
+    line.className = cls
+    const full = s?.error ? `${text}: ${s.error}` : text
+    if (line.textContent !== full) line.textContent = full
+  } }
+}
+
+function viewShares() {
+  const statuses = []
+  const status = (id, enabled) => { const s = statusLine(id, enabled); statuses.push(s); return s.line }
+  live = () => statuses.forEach(s => s.draw())
+  const port = config.settings.directPort
+  return [
+    h('div', { className: 'bar' },
+      h('p', {}, 'A share gives a server one of this computer’s internet connections, as a proxy that only the server itself can use. Shares run while the app is open, whether or not you are connected.'),
+      h('button', { className: 'button main', onclick: () => editShare() }, 'Add share')),
+    config.shares.map((s, i) => h('section', { className: 'sheet' }, h('div', { className: 'row' },
+      h('div', {}, h('h3', {}, s.name),
+        h('span', { className: 'hint' }, `127.0.0.1:${s.port} on ${s.server} goes out ${s.exit === 'direct' ? 'direct, without the VPN' : 'through ' + targetName({ action: 'proxy', proxyId: s.proxyId })}`),
+        status(s.id, s.enabled)),
+      h('div', { className: 'choice', style: 'align-items:center' },
+        h('input', { type: 'checkbox', className: 'switch', checked: s.enabled, 'aria-label': `Use ${s.name}`,
+          onchange: e => saveOrToast(c => { c.shares[i].enabled = e.target.checked }) }),
+        h('button', { className: 'button', onclick: () => editShare(i) }, 'Edit'))))),
+    h('section', { className: 'sheet' }, h('div', { className: 'row' },
+      h('div', {}, h('h3', {}, 'Direct proxy on this computer'),
+        h('span', { className: 'hint' }, port ? `127.0.0.1:${port} always goes out direct, without the VPN` : 'For an app such as Firefox that should always go out without the VPN'),
+        status('local', !!port)),
+      h('button', { className: 'button', onclick: editDirectPort }, port ? 'Edit' : 'Set up'))),
+  ].flat()
+}
+
+function editDirectPort() {
+  const port = h('input', { type: 'number', min: 1024, max: 65535, value: config.settings.directPort || '', placeholder: 'For example: 10900' })
+  openDialog('Direct proxy on this computer', [
+    field('Port', port, 'Leave empty to turn it off. In the app, set the proxy to 127.0.0.1 with this port. It understands both SOCKS5 and HTTP.'),
+  ], () => save(c => { c.settings.directPort = Number(port.value) || 0 }, 'Direct proxy saved'))
+}
+
+function editShare(index) {
+  const isNew = index === undefined
+  const s = isNew ? { id: newID(), enabled: true, name: '', server: '', port: '', exit: 'direct' } : structuredClone(config.shares[index])
+  const name = h('input', { value: s.name, placeholder: 'For example: Direct internet for my server' })
+  const server = h('input', { value: s.server, required: true, spellcheck: false, placeholder: 'my-server or user@203.0.113.7' })
+  const port = h('input', { type: 'number', min: 1024, max: 65535, value: s.port, required: true })
+  const exit = h('select', {}, h('option', { value: 'direct' }, 'Direct, without the VPN'),
+    config.proxies.map(p => h('option', { value: p.id }, `Through ${p.name}`)))
+  exit.value = s.exit === 'direct' ? 'direct' : s.proxyId || config.proxies[0].id
+  openDialog(isNew ? 'Add share' : 'Edit share', [
+    field('Name (optional)', name),
+    field('Internet connection to share', exit),
+    h('div', { className: 'two' },
+      field('Server', server, 'A name from your SSH settings, user@address, or ssh://user@address:port. Keys come from your SSH settings.'),
+      field('Port on the server', port, 'Programs on the server use 127.0.0.1 with this port as their proxy.')),
+  ], () => {
+    const direct = exit.value === 'direct'
+    const share = { ...s, name: name.value, server: server.value, port: Number(port.value), exit: direct ? 'direct' : 'proxy', proxyId: direct ? undefined : exit.value }
+    return save(c => { if (isNew) c.shares.push(share); else c.shares[index] = share }, 'Share saved')
+  }, !isNew && h('button', { type: 'button', className: 'button danger', onclick: () => {
+    $('#dialog').close()
+    saveOrToast(c => c.shares.splice(index, 1), 'Share deleted')
+  } }, 'Delete share'))
 }
 
 // ---- settings ----

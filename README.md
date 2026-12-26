@@ -81,6 +81,32 @@ If the app is gone or damaged, this script does the same without it:
 powershell -ExecutionPolicy Bypass -File "$env:APPDATA\ArashVPN\unblock.ps1"
 ```
 
+## Share your internet with a server
+
+Under **Shares**, the app gives a server one of this computer's internet connections. It opens an SSH connection to the server and offers a proxy there, at `127.0.0.1` on the port you choose. Only the server itself can use it. The proxy leads to one of two exits:
+
+- **Direct, without the VPN**: this computer's own internet connection, also while the tunnel is on. SOCKS5 and HTTP, TCP only.
+- **Through a proxy** from your list, such as PattN. If that proxy stops, the share waits for it. It never uses the direct exit instead. Note that PattN's own routing settings can still send some sites direct.
+
+For both exits on one server, add two shares with different ports. On the server:
+
+```bash
+curl --proxy socks5h://127.0.0.1:PORT https://example.com
+```
+
+What you need:
+
+- The OpenSSH client that comes with Windows, and a key for logging in. A key with a passphrase must be loaded in the Windows **ssh-agent** service. Jump hosts and passwords are not supported.
+- **Server** can be a name from `~/.ssh/config`, `user@address`, or `ssh://user@address:port`.
+- Connect once with `ssh` in a terminal first, to confirm the server's identity.
+- A Linux server that allows port forwarding.
+
+Shares run while the app is open, connected or not, and stop when you quit. A share reconnects when its connection drops, or when it stops carrying traffic. If an old SSH connection still holds the port on the server, the app ends that connection; if another program holds it, the app says so. When logging in as a user other than root, it can only end that user's own connections. A share does not start if its port would be open to other computers. Servers cannot reach this computer or its local network through a direct share.
+
+**Direct proxy on this computer**, on the same page, is a SOCKS5 and HTTP proxy for local apps that should always go direct. For Firefox, enter `127.0.0.1` and the port under **Settings, Network Settings, Manual proxy configuration**, as the HTTP proxy that is also used for HTTPS.
+
+**Block traffic when the VPN is off** does not stop direct shares or the direct proxy.
+
 ## Good to know
 
 - **DNS.** Windows looks names up in one shared service, so a lookup cannot be tied to an app. Lookups go through the proxy when **Everything else** does, and through your normal DNS when it is **Direct**. Rules with domains and no apps override that for their domains.
@@ -104,6 +130,7 @@ GOOS=windows CGO_ENABLED=0 go build -tags with_gvisor -trimpath -ldflags "-s -w 
 | `internal/config` | settings, validation, rule syntax |
 | `internal/engine` | turns settings into engine options, runs the tunnel |
 | `internal/killswitch` | Windows filters that block traffic outside the tunnel |
+| `internal/share` | shares over SSH, the direct proxy |
 | `internal/platform` | Windows calls: processes, start at sign-in, system proxy |
 | `internal/server` | local control API and the window |
 | `internal/desktop` | notification-area icon |

@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,8 +24,10 @@ import (
 	"github.com/arashnm80/arash-vpn/internal/config"
 	"github.com/arashnm80/arash-vpn/internal/engine"
 	"github.com/arashnm80/arash-vpn/internal/fetch"
+	"github.com/arashnm80/arash-vpn/internal/killswitch"
 	"github.com/arashnm80/arash-vpn/internal/platform"
 	"github.com/arashnm80/arash-vpn/internal/proxytest"
+	"github.com/arashnm80/arash-vpn/internal/share"
 	"github.com/arashnm80/arash-vpn/internal/update"
 )
 
@@ -49,6 +52,7 @@ type Server struct {
 	restart *Restart
 	change  sync.Mutex // one config change at a time; taken before mu
 	guard   guard
+	shares  *share.Manager
 }
 
 func (s *Server) configPath() string { return filepath.Join(s.dir, "config.json") }
@@ -132,15 +136,18 @@ func Start(dir, version string, resume bool) (s *Server, resumed bool, err error
 	if err := os.WriteFile(sessionPath(dir), data, 0o600); err != nil {
 		return nil, false, err
 	}
+	s.shares = share.NewManager(dir, func() []netip.AddrPort { return killswitch.SystemServers(engine.TunnelPrefixes()) }, s.Engine.Logs.Add)
 	s.startGuard()
 	s.http = &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	go s.http.Serve(l)
 	go s.Update.Cleanup()
 	go s.watchUpdates()
+	s.runShares(cfg)
 	return s, resumed, nil
 }
 
 func (s *Server) Close() {
+	s.shares.Close()
 	s.Disconnect()
 	s.http.Close()
 	s.stopResolver()           // the filters stay
@@ -217,9 +224,17 @@ func fingerprint(c *config.Config) []byte {
 	copied.Settings.AutoConnect = false
 	copied.Settings.CheckUpdate = false
 	copied.Settings.KillSwitch = false
+	copied.Settings.DirectPort, copied.Shares = 0, nil
 	copied.Settings.UpdateToken = ""
 	data, _ := json.Marshal(copied)
 	return data
+}
+
+// runShares does not depend on the tunnel: the shares only end with the app.
+func (s *Server) runShares(c *config.Config) {
+	if err := s.shares.Set(c); err != nil {
+		s.Engine.Logs.Add("error", "Shares: "+err.Error())
+	}
 }
 
 func (s *Server) stopWaiting() {
@@ -322,10 +337,11 @@ func (s *Server) handler() http.Handler {
 			Pending bool `json:"pending"`
 			Waiting bool `json:"waiting"`
 			// SystemProxy is set when Windows sends apps to a proxy directly.
-			SystemProxy string        `json:"systemProxy,omitempty"`
-			KillSwitch  guardState    `json:"killSwitch"`
-			Update      update.Status `json:"update"`
-		}{st, pending, waiting, platform.SystemProxy(), s.guard.state(), s.Update.Status()})
+			SystemProxy string                 `json:"systemProxy,omitempty"`
+			KillSwitch  guardState             `json:"killSwitch"`
+			Update      update.Status          `json:"update"`
+			Shares      map[string]share.State `json:"shares"`
+		}{st, pending, waiting, platform.SystemProxy(), s.guard.state(), s.Update.Status(), s.shares.States()})
 	})
 	api.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
