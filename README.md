@@ -4,23 +4,31 @@
 
 Arash VPN sends a computer through a SOCKS5 proxy, and lets you decide per app, domain, IP address, country, port and protocol what goes through the proxy, what goes direct and what is blocked. It is an open-source alternative to Proxifier that covers UDP as well as TCP. It is made for Windows, and also runs on Linux and macOS.
 
+## Download
+
+<a href="https://github.com/arashnm80/arash-vpn/releases/latest/download/arash-vpn.exe"><img src="docs/download.png" width="420" alt="Download for Windows"></a>
+
+The button downloads the newest version. Open the downloaded file to start the app: there is nothing to install. Windows may say that it protected your PC, because the app is not code-signed. If you downloaded it from this page, choose **More info**, then **Run anyway**.
+
+You also need a proxy, for example from [v2rayN](https://github.com/2dust/v2rayN) or PattN. Arash VPN does not include a server.
+
+For other computers:
+
+| Computer | Download |
+| --- | --- |
+| Windows 11 on ARM, such as Snapdragon laptops | [arash-vpn-windows-arm64.exe](https://github.com/arashnm80/arash-vpn/releases/latest/download/arash-vpn-windows-arm64.exe) |
+| Mac with Apple silicon (M1 or later) | arash-vpn-macos-arm64, with [these steps](#linux-and-macos) |
+| Mac with an Intel processor | arash-vpn-macos-amd64, with [these steps](#linux-and-macos) |
+| Linux, 64-bit | [arash-vpn-linux-amd64](https://github.com/arashnm80/arash-vpn/releases/latest/download/arash-vpn-linux-amd64), with [these steps](#linux-and-macos) |
+| Linux on 64-bit ARM, such as a Raspberry Pi | [arash-vpn-linux-arm64](https://github.com/arashnm80/arash-vpn/releases/latest/download/arash-vpn-linux-arm64), with [these steps](#linux-and-macos) |
+
 ![The rules page](docs/rules.png)
 
 It is one executable of about 20 MB with no installer and no driver to set up. In the end-to-end test on Windows it used 54 MB of memory after moving 512 MB of data. The window is a small page shown by Edge, so nothing extra stays in memory while it is closed.
 
 ## Get started
 
-1. Download the file for your computer:
-
-   | Computer | File |
-   | --- | --- |
-   | Windows 10 or 11, 64-bit (most PCs) | [arash-vpn.exe](https://github.com/arashnm80/arash-vpn/releases/latest/download/arash-vpn.exe) |
-   | Windows 11 on ARM, such as Snapdragon laptops | [arash-vpn-windows-arm64.exe](https://github.com/arashnm80/arash-vpn/releases/latest/download/arash-vpn-windows-arm64.exe) |
-   | Linux, 64-bit | arash-vpn-linux-amd64, see [Linux and macOS](#linux-and-macos) |
-   | Linux on 64-bit ARM, such as a Raspberry Pi | arash-vpn-linux-arm64 |
-   | Mac with Apple silicon (M1 or later) | arash-vpn-macos-arm64 |
-   | Mac with an Intel processor | arash-vpn-macos-amd64 |
-
+1. [Download the app](#download).
 2. Run it. Windows asks for administrator rights, which creating a network adapter needs. The file is not code-signed, so SmartScreen may warn you.
 3. Add your SOCKS5 proxy and press **Test proxy**. The test tells you separately whether TCP and UDP work.
 4. Choose where **Everything else** goes, add rules, and press **Connect**.
