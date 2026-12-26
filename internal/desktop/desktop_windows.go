@@ -58,6 +58,7 @@ func tray(s *server.Server) {
 	systray.Run(func() {
 		systray.SetIcon(iconOff)
 		systray.SetTooltip("Arash VPN: off")
+		s.Engine.Logs.Add("info", "The tray icon is there")
 		open := func() { platform.OpenUI(s.URL()) }
 		systray.SetOnTapped(open)
 		show := systray.AddMenuItem("Open", "")

@@ -66,23 +66,12 @@ jobs:
           $all = Get-Process arash-vpn
           "processes: $($all.Count), memory: $(($all | ForEach-Object { "{0:N0} MB private, {1:N0} MB in use" -f ($_.PrivateMemorySize64 / 1MB), ($_.WorkingSet64 / 1MB) }) -join '; ')"
           "windows: $((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object MainWindowTitle) -join ', ')"
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $shot = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          try { [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $b.Size); $shot.Save("$PWD\screen.png")
-            $bar = $shot.Clone([System.Drawing.Rectangle]::new(0, $b.Height - 56, $b.Width, 56), $shot.PixelFormat)
-            $m = New-Object System.IO.MemoryStream; $bar.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
-            [regex]::Matches([Convert]::ToBase64String($m.ToArray()), ".{1,600}") | ForEach-Object { "IMG:$_" } } catch { "no screenshot: $_" }
+          $tray = (Invoke-RestMethod "http://$($s.host)/api/logs?since=0" -Headers $h).text -contains "The tray icon is there"
+          "tray icon: $tray"
+          if (-not $tray -and "${{ matrix.arch }}" -eq "amd64") { throw "no tray icon" } # the ARM machine has no taskbar
           "memory: {0:N0} MB private" -f ((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
           Invoke-RestMethod "http://$($s.host)/api/quit" -Method Post -Headers $h | Out-Null
           if (-not $app.WaitForExit(10000)) { Start-Sleep 15; Get-Content "$dir\crash.log"; throw "the app did not quit" }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: screen-${{ matrix.arch }}
-          path: screen.png
-          if-no-files-found: ignore
-          retention-days: 3
       - run: mv dist/arash-vpn.exe dist/${{ matrix.file }}
         if: matrix.arch != 'amd64'
       - uses: actions/upload-artifact@v4
