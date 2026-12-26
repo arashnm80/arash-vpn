@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -80,11 +81,16 @@ type session struct {
 	rules      map[adapter.Rule]string
 	proxyNames map[string]string
 	started    time.Time
+	meter      meter
+	programs   []string // that provide the proxies
 }
 
 type Engine struct {
 	geo  *geoStore
 	Logs *LogBuffer
+	// Stuck is called when a tunnel does not close. Only a new process helps then.
+	Stuck func()
+	Stats *Stats
 
 	op sync.Mutex // serialises Start and Stop
 
@@ -96,7 +102,7 @@ type Engine struct {
 }
 
 func New(dir string) *Engine {
-	return &Engine{geo: &geoStore{dir: filepath.Join(dir, "geo")}, Logs: newLogBuffer(1000)}
+	return &Engine{geo: &geoStore{dir: filepath.Join(dir, "geo")}, Logs: newLogBuffer(1000), Stats: newStats(filepath.Join(dir, "statistics"))}
 }
 
 // registries lists the only engine parts this app uses. Everything else stays
@@ -201,6 +207,8 @@ func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.
 		traffic:    traffic,
 		rules:      map[adapter.Rule]string{},
 		proxyNames: map[string]string{},
+		programs:   env.bypassPaths,
+		meter:      meter{open: map[uuid.UUID][2]int64{}},
 	}
 	for i, r := range router.Rules() {
 		if i < len(built.ruleNames) {
@@ -210,6 +218,7 @@ func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.
 	for _, p := range c.Proxies {
 		s.proxyNames[proxyTag(p)] = p.Name
 	}
+	go s.keepRecording(ctx, e.Stats)
 	return s, nil
 }
 
@@ -252,6 +261,27 @@ func OwnPaths() []string {
 	return []string{self}
 }
 
+// ProxyMoved tells whether a different program provides a proxy by now. The
+// new one would have to stay outside the tunnel as well.
+func (e *Engine) ProxyMoved(c *config.Config) bool {
+	e.mu.Lock()
+	s := e.current
+	e.mu.Unlock()
+	if s == nil {
+		return false
+	}
+	for _, p := range UsedProxies(c) {
+		if ip := net.ParseIP(p.Host); p.Host != "localhost" && !ip.IsLoopback() {
+			continue
+		}
+		// If nothing listens, the proxy is only restarting.
+		if path, err := platform.ListenerPath(p.Port); err == nil && !slices.ContainsFunc(s.programs, func(known string) bool { return strings.EqualFold(known, path) }) {
+			return true
+		}
+	}
+	return false
+}
+
 func exactPaths(paths []string) []string {
 	var out []string
 	for _, p := range paths {
@@ -278,6 +308,11 @@ func (e *Engine) closeCurrent() {
 	e.current = nil
 	e.mu.Unlock()
 	if s != nil {
+		s.record(e.Stats)
+		e.Stats.Save()
+		if e.Stuck != nil {
+			defer time.AfterFunc(30*time.Second, e.Stuck).Stop()
+		}
 		if err := s.box.Close(); err != nil {
 			e.Logs.Add("warn", "Closing the tunnel: "+err.Error())
 		}
@@ -315,7 +350,7 @@ func (e *Engine) State() State {
 	return s
 }
 
-// Connections returns open connections and up to 200 recently closed ones,
+// Connections returns open connections and up to 500 recently closed ones,
 // newest first.
 func (e *Engine) Connections() []Connection {
 	e.mu.Lock()
@@ -329,8 +364,8 @@ func (e *Engine) Connections() []Connection {
 		out = append(out, s.describe(m, false))
 	}
 	closed := s.traffic.ClosedConnections()
-	if len(closed) > 200 {
-		closed = closed[len(closed)-200:]
+	if len(closed) > 500 {
+		closed = closed[len(closed)-500:]
 	}
 	for _, m := range closed {
 		out = append(out, s.describe(m, true))

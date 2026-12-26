@@ -65,7 +65,7 @@ func Run(s *server.Server) {
 				case <-quit.ClickedCh:
 					go func() { // the question must not hold up the icon
 						if !s.Blocking() || platform.Confirm("Traffic stays blocked after you quit, until Arash VPN connects again.\n\nTo use the internet without it, press Cancel and choose \"Stop blocking traffic\" first.") {
-							s.RequestQuit()
+							s.UserQuit()
 						}
 					}()
 				case <-s.Quit:

@@ -64,3 +64,5 @@ func Elevated() bool          { return os.Geteuid() == 0 }
 func ShowInfo(text string)    { fmt.Println(text) }
 func Confirm(string) bool     { return true }
 func ShowError(text string)   { fmt.Fprintln(os.Stderr, text) }
+
+func TrimMemory() {}

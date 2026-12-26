@@ -64,7 +64,7 @@ func TestCompile(t *testing.T) {
 		t.Errorf("rules:\n got %v\nwant %v", names, want)
 	}
 	dnsRules := out.options["dns"].(object)["rules"].([]object)
-	if first := dnsRules[0]; first["server"] != tagLocalDNS || !reflect.DeepEqual(first["domain"], []string{"my.server.net"}) {
+	if first := dnsRules[1]; first["server"] != tagLocalDNS || !reflect.DeepEqual(first["domain"], []string{"my.server.net"}) {
 		t.Errorf("the proxy's own server must be looked up directly first: %v", first)
 	}
 }

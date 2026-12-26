@@ -38,8 +38,8 @@ type State struct {
 }
 
 // timing is a variable for the tests.
-var timing = struct{ setup, check, answer, firstRetry, lastRetry time.Duration }{
-	setup: 30 * time.Second, check: 20 * time.Second, answer: 15 * time.Second,
+var timing = struct{ setup, check, answer, quick, firstRetry, lastRetry time.Duration }{
+	setup: 30 * time.Second, check: 20 * time.Second, answer: 15 * time.Second, quick: 5 * time.Second,
 	firstRetry: time.Second, lastRetry: 30 * time.Second,
 }
 
@@ -51,6 +51,7 @@ type job struct {
 
 type task struct {
 	job    job
+	nudge  chan struct{} // the network may have changed
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -119,7 +120,7 @@ func (m *Manager) Set(c *config.Config) error {
 		return nil
 	}
 	if m.exit == nil {
-		d, err := newDirect(m.direct.servers)
+		d, err := newDirect(m.direct.servers, func() { go m.Nudge() })
 		if err != nil {
 			return fmt.Errorf("watch the network adapters: %w", err)
 		}
@@ -131,12 +132,12 @@ func (m *Manager) Set(c *config.Config) error {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		t := &task{job: j, cancel: cancel, done: make(chan struct{})}
+		t := &task{job: j, nudge: make(chan struct{}, 1), cancel: cancel, done: make(chan struct{})}
 		m.tasks[id] = t
 		m.set(id, StatusConnecting, nil)
 		go func() {
 			defer close(t.done)
-			m.keep(ctx, j)
+			m.keep(ctx, j, t.nudge)
 		}()
 	}
 	return nil
@@ -164,6 +165,19 @@ func (m *Manager) Close() {
 	m.release()
 }
 
+// Nudge makes every share check its connection now, or try again now. Use it
+// when the computer has woken up or its network has changed.
+func (m *Manager) Nudge() {
+	m.op.Lock()
+	defer m.op.Unlock()
+	for _, t := range m.tasks {
+		select {
+		case t.nudge <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (m *Manager) States() map[string]State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -185,7 +199,7 @@ func (m *Manager) set(id, status string, err error) {
 }
 
 // keep runs a job again and again until ctx ends.
-func (m *Manager) keep(ctx context.Context, j job) {
+func (m *Manager) keep(ctx context.Context, j job, nudge <-chan struct{}) {
 	name, once := j.Name, m.serveRemote
 	if j.ID == LocalID {
 		name, once = "Direct proxy on this computer", m.serveLocal
@@ -193,7 +207,7 @@ func (m *Manager) keep(ctx context.Context, j job) {
 	wait, last := timing.firstRetry, ""
 	for {
 		start := time.Now()
-		err := once(ctx, j)
+		err := once(ctx, j, nudge)
 		if ctx.Err() != nil {
 			return
 		}
@@ -209,12 +223,14 @@ func (m *Manager) keep(ctx context.Context, j job) {
 		case <-ctx.Done():
 			return
 		case <-time.After(wait):
+			wait = min(wait*2, timing.lastRetry)
+		case <-nudge:
+			wait = timing.firstRetry
 		}
-		wait = min(wait*2, timing.lastRetry)
 	}
 }
 
-func (m *Manager) serveLocal(ctx context.Context, j job) error {
+func (m *Manager) serveLocal(ctx context.Context, j job, _ <-chan struct{}) error {
 	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(j.Port)))
 	if err != nil {
 		return fmt.Errorf("port %d on this computer can't be used: %w", j.Port, err)
@@ -273,7 +289,7 @@ func (t *tracked) CloseWrite() error {
 
 // serveRemote connects to the server, offers the proxy there and returns when
 // that has stopped working.
-func (m *Manager) serveRemote(ctx context.Context, j job) error {
+func (m *Manager) serveRemote(ctx context.Context, j job, nudge <-chan struct{}) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	t, err := findTarget(ctx, j.Server)
@@ -324,7 +340,7 @@ func (m *Manager) serveRemote(ctx context.Context, j job) error {
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
-		cancel(m.watch(ctx, client, j))
+		cancel(m.watch(ctx, client, j, nudge))
 	}()
 	err = serve(ctx, l, handle)
 	cause := context.Cause(ctx)
@@ -374,7 +390,7 @@ func (m *Manager) listen(ctx context.Context, client *ssh.Client, key string, po
 	defer m.mu.Unlock()
 	m.owners[key] = self
 	data, _ := json.Marshal(m.owners)
-	os.WriteFile(m.file, data, 0o600)
+	config.WriteFile(m.file, data)
 	return l, nil
 }
 
@@ -387,15 +403,18 @@ func (m *Manager) dialUpstream(ctx context.Context, address string) (net.Conn, e
 }
 
 // watch returns when the share has stopped carrying traffic.
-func (m *Manager) watch(ctx context.Context, client *ssh.Client, j job) error {
+func (m *Manager) watch(ctx context.Context, client *ssh.Client, j job, nudge <-chan struct{}) error {
 	failures := 0
 	for {
+		answer := timing.answer
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(timing.check):
+		case <-nudge:
+			answer = timing.quick
 		}
-		if err := within(ctx, func() error {
+		if err := within(ctx, answer, func() error {
 			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
 			return err
 		}); err != nil {
@@ -405,7 +424,7 @@ func (m *Manager) watch(ctx context.Context, client *ssh.Client, j job) error {
 			return errors.New("the server stopped answering")
 		}
 		if j.upstream != "" { // reconnecting would not help if this is down
-			if err := within(ctx, func() error { return greet(m.dialUpstream(ctx, j.upstream)) }); err != nil {
+			if err := within(ctx, timing.answer, func() error { return greet(m.dialUpstream(ctx, j.upstream)) }); err != nil {
 				if ctx.Err() != nil {
 					return nil
 				}
@@ -414,7 +433,7 @@ func (m *Manager) watch(ctx context.Context, client *ssh.Client, j job) error {
 			}
 		}
 		// From the server through its own port, as a program there would.
-		err := within(ctx, func() error { return greet(client.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(j.Port)))) })
+		err := within(ctx, timing.answer, func() error { return greet(client.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(j.Port)))) })
 		var refused *ssh.OpenChannelError
 		if errors.As(err, &refused) && refused.Reason == ssh.Prohibited {
 			err = nil // the server only allows the other direction, so this can't be tested
@@ -450,7 +469,7 @@ func greet(c net.Conn, err error) error {
 	return nil
 }
 
-func within(ctx context.Context, f func() error) error {
+func within(ctx context.Context, d time.Duration, f func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- f() }()
 	select {
@@ -458,7 +477,7 @@ func within(ctx context.Context, f func() error) error {
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(timing.answer):
+	case <-time.After(d):
 		return errors.New("no answer")
 	}
 }

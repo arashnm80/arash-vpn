@@ -44,6 +44,17 @@ Calls use UDP. A browser's proxy setting only covers TCP, so call traffic goes a
    - UDP works: leave **UDP traffic** at **Through the proxy**.
    - UDP fails: your server or its protocol does not carry UDP. Set **UDP traffic** to **Block**. Meet then switches to TCP at once instead of losing the call, with somewhat more delay.
 
+If a browser should be direct but Meet does not work well on your direct connection, send only Meet through the proxy. Set any proxy inside that browser to **No proxy**, and add this rule above the browser's **Go direct** rule:
+
+| Field | Value |
+| --- | --- |
+| What to do | Use proxy |
+| Apps | `firefox.exe` |
+| Domains | `meet.google.com`, `meet.turns.goog`, `workspace.turns.goog` |
+| IP addresses | `142.250.82.0/24`, `74.125.250.0/24`, `74.125.247.128/32` |
+
+These are the [addresses Google gives for Meet](https://knowledge.workspace.google.com/admin/meet/prepare-your-network-for-meet-meetings-and-live-streams).
+
 ## Rules
 
 A connection takes the first rule that matches, from top to bottom. Within a rule, every filled-in condition must match, except that domains, IP addresses and countries count together: any one of them is enough.
@@ -80,6 +91,24 @@ If the app is gone or damaged, this script does the same without it:
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:APPDATA\ArashVPN\unblock.ps1"
 ```
+
+## Connections and statistics
+
+**Connections** lists what is open now and what closed recently. Click a heading to sort. **Group by** adds the list up per app, destination, rule, route or protocol; click a group to see its connections.
+
+**Statistics** keeps daily totals for the last 90 days, per app, site, rule, route or day. Click a name to look into it, for example at the sites of one app. The totals are only stored on your computer, in `%APPDATA%\ArashVPN\statistics`. As they show which sites were used, you can delete them, or turn them off, under **Settings**. Shares and the direct proxy are not counted.
+
+## Sleep, restarts and changing networks
+
+The app repairs its connections by itself:
+
+- **After sleep, or on another Wi-Fi or network adapter**, the tunnel moves over, and every share checks its connection at once and reconnects if needed.
+- **If the tunnel stops working** while it seems connected, it is made again within about 20 seconds.
+- **If the app crashes or is ended**, a small second process starts it again within seconds, connected if it was connected. That is why Task Manager shows two processes. The reason of a crash is in `%APPDATA%\ArashVPN\crash.log`. To end the app, use **Quit**.
+- **After Windows restarts**, turn on **Start when I sign in** to have the app come back. It connects if it was connected before, and waits for PattN if that starts later.
+- **After a power cut**, damaged settings are replaced by their last good copy.
+
+For the moment until the app is back, traffic goes out directly, unless **Block traffic when the VPN is off** is on.
 
 ## Share your internet with a server
 

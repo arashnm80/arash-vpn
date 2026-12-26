@@ -27,6 +27,8 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version")
 	resume := flag.Bool("resume", false, "continue after an update (used by the app itself)")
 	unblock := flag.Bool("unblock", false, "let traffic through again that the app is blocking, and turn that setting off")
+	supervise := flag.Bool("supervise", false, "with --headless: start again after a crash, as the app does otherwise")
+	supervised := flag.Bool("supervised", false, "used by the app itself")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
@@ -45,12 +47,25 @@ func main() {
 		}
 		return
 	}
+	if (*supervise || !*headless) && !*supervised {
+		if folder, ok := needsProcess(*dir, *resume); ok {
+			keepRunning(folder, *headless)
+			return
+		}
+	}
 	if err := run(*dir, *minimized, *headless, *connect, *resume); err != nil {
+		if *supervised && *resume {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1) // tried again in a moment
+		}
 		text := err.Error()
 		if killswitch.Active() {
 			text += "\n\nTraffic outside the tunnel is still blocked. To use the internet without Arash VPN, run it with --unblock."
 		}
 		report(*headless, text)
+		if *supervised {
+			return // the user has seen it, and trying again would not help
+		}
 		os.Exit(1)
 	}
 }
@@ -123,7 +138,7 @@ func run(dir string, minimized, headless, connect, resume bool) error {
 
 // restart runs the newly installed version with the same options.
 func restart(s *server.Server, connect bool) {
-	args := append(os.Args[1:len(os.Args):len(os.Args)], "--resume", fmt.Sprintf("--connect=%t", connect))
+	args := append(ownArgs(), "--resume", fmt.Sprintf("--connect=%t", connect))
 	start := func() error {
 		cmd := exec.Command(s.Update.Exe(), args...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

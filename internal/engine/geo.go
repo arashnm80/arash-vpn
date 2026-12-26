@@ -38,13 +38,34 @@ func geoURL(tag string) string {
 	return "https://raw.githubusercontent.com/SagerNet/" + repo + "/rule-set/" + url.PathEscape(tag) + ".srs"
 }
 
+func (g *geoStore) intact(tag string) bool {
+	f, err := os.Open(g.path(tag))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var head [3]byte
+	_, err = io.ReadFull(f, head[:])
+	return err == nil && string(head[:]) == "SRS"
+}
+
 func (g *geoStore) ensure(ctx context.Context, tags []string, proxies []config.Proxy, logs *LogBuffer) error {
+	// A list that is only old must not hold up the connection for long.
+	refresh, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	for _, tag := range tags {
 		info, statErr := os.Stat(g.path(tag))
+		if statErr == nil && !g.intact(tag) {
+			statErr = os.ErrNotExist // damaged, so get it again
+		}
 		if statErr == nil && time.Since(info.ModTime()) < geoMaxAge {
 			continue
 		}
-		err := g.download(ctx, tag, proxies)
+		limit := ctx
+		if statErr == nil {
+			limit = refresh
+		}
+		err := g.download(limit, tag, proxies)
 		switch {
 		case err == nil:
 		case ctx.Err() != nil:
@@ -99,9 +120,5 @@ func (g *geoStore) fetch(ctx context.Context, client *http.Client, tag string) e
 	if err := os.MkdirAll(g.dir, 0o700); err != nil {
 		return err
 	}
-	tmp := g.path(tag) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, g.path(tag))
+	return config.WriteFile(g.path(tag), data)
 }

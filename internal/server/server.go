@@ -44,15 +44,17 @@ type Server struct {
 	host  string
 	http  *http.Server
 
-	mu      sync.Mutex
-	cfg     *config.Config
-	applied []byte             // the config the tunnel was started with
-	waiting context.CancelFunc // stops the start-up connection loop
-	quit    sync.Once
-	restart *Restart
-	change  sync.Mutex // one config change at a time; taken before mu
-	guard   guard
-	shares  *share.Manager
+	mu         sync.Mutex
+	cfg        *config.Config
+	applied    []byte             // the config the tunnel was started with
+	wanted     bool               // the user wants to be connected
+	waiting    context.CancelFunc // stops the start-up connection loop
+	quit       sync.Once
+	restart    *Restart
+	connecting sync.Mutex // one attempt at a time; taken before change
+	change     sync.Mutex // one config change at a time; taken before mu
+	guard      guard
+	shares     *share.Manager
 }
 
 func (s *Server) configPath() string { return filepath.Join(s.dir, "config.json") }
@@ -62,6 +64,7 @@ func (s *Server) URL() string        { return "http://" + s.host + "/#" + s.toke
 type sessionFile struct {
 	Host  string `json:"host"`
 	Token string `json:"token"`
+	PID   int    `json:"pid"`
 }
 
 // Restart says how to come back after an update.
@@ -105,11 +108,16 @@ func connectTo(dir, method, path string) (*http.Response, bool) {
 // so that a window left open carries on; resumed tells if that worked.
 func Start(dir, version string, resume bool) (s *Server, resumed bool, err error) {
 	s = &Server{Engine: engine.New(dir), Update: update.New(version), Quit: make(chan struct{}), dir: dir}
-	cfg, err := config.Load(s.configPath())
+	s.Engine.Stuck = s.stuck
+	cfg, damaged, err := config.Load(s.configPath())
 	if err != nil {
 		return nil, false, err
 	}
 	s.cfg = cfg
+	if damaged != nil {
+		s.Engine.Logs.Add("warn", "The settings file was damaged, so its copy is used: "+damaged.Error())
+		cfg.Save(s.configPath())
+	}
 	raw := make([]byte, 24)
 	rand.Read(raw)
 	s.token = hex.EncodeToString(raw)
@@ -129,13 +137,14 @@ func Start(dir, version string, resume bool) (s *Server, resumed bool, err error
 		}
 	}
 	s.host = l.Addr().String()
-	data, _ := json.Marshal(sessionFile{s.host, s.token})
+	data, _ := json.Marshal(sessionFile{s.host, s.token, os.Getpid()})
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, false, err
 	}
-	if err := os.WriteFile(sessionPath(dir), data, 0o600); err != nil {
+	if err := config.WriteFile(sessionPath(dir), data); err != nil {
 		return nil, false, err
 	}
+	s.Engine.Stats.Enable(cfg.Settings.Statistics)
 	s.shares = share.NewManager(dir, func() []netip.AddrPort { return killswitch.SystemServers(engine.TunnelPrefixes()) }, s.Engine.Logs.Add)
 	s.startGuard()
 	s.http = &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
@@ -143,12 +152,16 @@ func Start(dir, version string, resume bool) (s *Server, resumed bool, err error
 	go s.Update.Cleanup()
 	go s.watchUpdates()
 	s.runShares(cfg)
+	go s.watch()
 	return s, resumed, nil
 }
 
 func (s *Server) Close() {
+	s.RequestQuit()
 	s.shares.Close()
-	s.Disconnect()
+	s.stopWaiting()
+	s.Engine.Stop()
+	s.tunnelChanged()
 	s.http.Close()
 	s.stopResolver()           // the filters stay
 	if s.Restarting() == nil { // a new version picks the session up
@@ -213,10 +226,17 @@ func (s *Server) InstallUpdate() error {
 
 func (s *Server) RequestQuit() { s.quit.Do(func() { close(s.Quit) }) }
 
+// UserQuit is for when the user chose to quit. After any other end, such as a
+// crash or Windows shutting down, the next start connects again.
+func (s *Server) UserQuit() {
+	s.want(false)
+	s.RequestQuit()
+}
+
 func (s *Server) AutoConnect() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cfg.Settings.AutoConnect
+	return s.cfg.Settings.AutoConnect || wasConnected(s.dir)
 }
 
 func fingerprint(c *config.Config) []byte {
@@ -224,6 +244,7 @@ func fingerprint(c *config.Config) []byte {
 	copied.Settings.AutoConnect = false
 	copied.Settings.CheckUpdate = false
 	copied.Settings.KillSwitch = false
+	copied.Settings.Statistics = false
 	copied.Settings.DirectPort, copied.Shares = 0, nil
 	copied.Settings.UpdateToken = ""
 	data, _ := json.Marshal(copied)
@@ -248,10 +269,19 @@ func (s *Server) stopWaiting() {
 
 func (s *Server) Connect() error {
 	s.stopWaiting()
-	return s.connect()
+	err := s.connect(context.Background())
+	if err == nil {
+		s.want(true)
+	}
+	return err
 }
 
-func (s *Server) connect() error {
+func (s *Server) connect(ctx context.Context) error {
+	s.connecting.Lock()
+	defer s.connecting.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	s.change.Lock()
 	s.mu.Lock()
 	cfg := s.cfg // replaced, never modified, by updates
@@ -266,6 +296,10 @@ func (s *Server) connect() error {
 		return err
 	}
 	err = s.Engine.Start(cfg)
+	if err == nil && ctx.Err() != nil { // disconnected in the meantime
+		s.Engine.Stop()
+		err = ctx.Err()
+	}
 	s.tunnelChanged()
 	if err != nil {
 		s.Engine.Logs.Add("error", err.Error())
@@ -280,12 +314,33 @@ func (s *Server) connect() error {
 // ConnectWhenReady keeps trying, because at sign-in the network or a local
 // proxy program may not be up yet.
 func (s *Server) ConnectWhenReady() {
-	ctx, cancel := context.WithCancel(context.Background())
+	s.want(true)
+	s.keepTrying()
+}
+
+// keepTrying does nothing if the user does not want to be connected any more.
+func (s *Server) keepTrying() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.wanted {
+		return
+	}
+	if s.waiting != nil {
+		s.waiting()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s.waiting = cancel
-	s.mu.Unlock()
 	go func() {
-		for ctx.Err() == nil && s.connect() != nil {
+		defer cancel()
+		for ctx.Err() == nil {
+			if s.connect(ctx) == nil {
+				s.mu.Lock()
+				if ctx.Err() == nil {
+					s.waiting = nil
+				}
+				s.mu.Unlock()
+				return
+			}
 			select {
 			case <-ctx.Done():
 			case <-time.After(5 * time.Second):
@@ -295,6 +350,7 @@ func (s *Server) ConnectWhenReady() {
 }
 
 func (s *Server) Disconnect() {
+	s.want(false)
 	s.stopWaiting()
 	s.Engine.Stop()
 	s.tunnelChanged()
@@ -383,6 +439,24 @@ func (s *Server) handler() http.Handler {
 		s.Engine.CloseConnection(r.PathValue("id"))
 		reply(w, struct{}{})
 	})
+	api.HandleFunc("GET /api/statistics", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		days, _ := strconv.Atoi(q.Get("days"))
+		only := map[string]string{}
+		for _, column := range []string{"app", "site", "rule", "route", "day"} {
+			if q.Has(column) {
+				only[column] = q.Get(column)
+			}
+		}
+		reply(w, s.Engine.Stats.Report(days, q.Get("by"), only))
+	})
+	api.HandleFunc("DELETE /api/statistics", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Engine.Stats.Clear(); err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
+		reply(w, struct{}{})
+	})
 	api.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
 		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 		reply(w, s.Engine.Logs.Since(since))
@@ -445,7 +519,7 @@ func (s *Server) handler() http.Handler {
 	})
 	api.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, struct{}{})
-		s.RequestQuit()
+		s.UserQuit()
 	})
 
 	files, _ := fs.Sub(web, "web")

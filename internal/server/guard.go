@@ -235,7 +235,7 @@ func (s *Server) proxyPrograms(c *config.Config) []string {
 	}
 	if !reflect.DeepEqual(known, current) {
 		data, _ = json.Marshal(current)
-		os.WriteFile(programsPath(s.dir), data, 0o600)
+		config.WriteFile(programsPath(s.dir), data)
 	}
 	return out
 }
@@ -277,6 +277,7 @@ func (s *Server) setConfig(c *config.Config) error {
 	s.mu.Lock()
 	s.cfg = c
 	s.mu.Unlock()
+	s.Engine.Stats.Enable(c.Settings.Statistics)
 	s.runShares(c)
 	if !c.Settings.KillSwitch && s.guard.state().Active {
 		return s.unblock()
@@ -288,7 +289,7 @@ func (s *Server) setConfig(c *config.Config) error {
 // directly, then turns the setting off so that they do not come back.
 func Unblock(dir string) error {
 	err := killswitch.Disable()
-	if c, loadErr := config.Load(filepath.Join(dir, "config.json")); loadErr == nil && c.Settings.KillSwitch {
+	if c, _, loadErr := config.Load(filepath.Join(dir, "config.json")); loadErr == nil && c.Settings.KillSwitch {
 		c.Settings.KillSwitch = false
 		err = errors.Join(err, c.Save(filepath.Join(dir, "config.json")))
 	}

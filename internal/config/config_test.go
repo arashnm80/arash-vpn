@@ -105,7 +105,7 @@ func TestSaveLoadAndValidate(t *testing.T) {
 	if err := c.Save(path); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Load(path)
+	got, _, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -52,10 +52,14 @@ func main() {
 	killSwitch := flag.Bool("killswitch", false, "test that nothing leaves outside the tunnel (Windows only)")
 	app := flag.String("app", "", "arash-vpn executable")
 	online := flag.Bool("online", false, "also test against the real internet")
+	recovery := flag.Bool("recovery", false, "test that connections come back after crashes, sleep and network changes")
 	flag.Parse()
 	test := func() error { return run(*app, *online) }
 	if *killSwitch {
 		test = func() error { return runKillSwitch(*app, *rounds) }
+	}
+	if *recovery {
+		test = func() error { return runRecovery(*app, *online) }
 	}
 	if err := test(); err != nil {
 		fmt.Println("E2E FAILED:", err)
@@ -142,6 +146,28 @@ func client(a []string) error {
 			}
 			fmt.Println(string(buf[:n]))
 		}
+	case "stun": // two real servers must see the same address, as in a call
+		conn, err := net.ListenUDP("udp4", nil)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		seen := ""
+		for i, name := range strings.Split(target, ",") {
+			addr, err := net.ResolveUDPAddr("udp4", name)
+			if err != nil {
+				return err
+			}
+			mapped, err := stun(conn, addr)
+			if err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			if i > 0 && mapped != seen {
+				return fmt.Errorf("%s saw another port", name)
+			}
+			seen = mapped
+		}
+		fmt.Println("STUN OK")
 	case "download":
 		start := time.Now()
 		conn, err := net.DialTimeout("tcp", target, 5*time.Second)
@@ -571,6 +597,18 @@ func run(app string, online bool) error {
 		return fmt.Errorf("reconnect: %w", err)
 	}
 	contains("reconnect works", get("AppProxied", "tcp", "198.51.100.10:80"), "PROXY tcp")
+
+	var totals []struct {
+		Name            string
+		Download, Count int64
+	}
+	stats, _ := call("GET", "/api/statistics?days=1&by=app&route=Test")
+	json.Unmarshal([]byte(stats), &totals)
+	counted := false
+	for _, t := range totals {
+		counted = counted || strings.Contains(t.Name, "AppProxied") && t.Download >= 512<<20 && t.Download < 600<<20 && t.Count > 5
+	}
+	check("statistics count each app's traffic once", fmt.Sprint(totals), counted)
 
 	logs, _ := call("GET", "/api/logs?since=0")
 	call("POST", "/api/quit")

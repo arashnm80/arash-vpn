@@ -230,6 +230,11 @@ func SystemProxy() string {
 	return script
 }
 
+// TrimMemory gives memory back that this process does not use right now.
+func TrimMemory() {
+	windows.SetProcessWorkingSetSizeEx(windows.CurrentProcess(), ^uintptr(0), ^uintptr(0), 0)
+}
+
 func Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
 func ShowError(text string) { messageBox(text, windows.MB_ICONERROR) }

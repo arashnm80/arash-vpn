@@ -55,6 +55,8 @@ jobs:
           $h = @{ "X-Token" = $s.token }
           $page = Invoke-WebRequest "http://$($s.host)/app.js"
           "page: $($page.StatusCode), programs: $((Invoke-RestMethod "http://$($s.host)/api/processes" -Headers $h).Count)"
+          $all = Get-Process arash-vpn
+          "processes: $($all.Count), memory: $(($all | ForEach-Object { "{0:N0} MB private, {1:N0} MB in use" -f ($_.PrivateMemorySize64 / 1MB), ($_.WorkingSet64 / 1MB) }) -join '; ')"
           "windows: $((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object MainWindowTitle) -join ', ')"
           "memory: {0:N0} MB private" -f ((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
           Invoke-RestMethod "http://$($s.host)/api/quit" -Method Post -Headers $h | Out-Null
@@ -64,6 +66,28 @@ jobs:
           name: arash-vpn-windows-x64
           path: dist/arash-vpn.exe
           retention-days: 30
+  recovery:
+    # Crashes, sleep, a failing adapter, no network, and proxies that come and go.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: |
+          go build -tags with_gvisor -trimpath -ldflags "-s -w -checklinkname=0 -H=windowsgui" -o dist/arash-vpn.exe .
+          go build -o e2e.exe ./cmd/e2e
+      - name: Everything comes back by itself
+        timeout-minutes: 10
+        run: ./e2e.exe -recovery -online -app dist/arash-vpn.exe > recovery.log 2>&1 # GitHub is out of reach for a moment
+      - name: Results of that test
+        if: always()
+        run: cat recovery.log
   shares:
     # Against a real OpenSSH server, which looks different to root and to others.
     runs-on: ubuntu-latest
@@ -110,7 +134,7 @@ jobs:
           path: killswitch.log
   release:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, killswitch, shares]
+    needs: [windows, killswitch, shares, recovery]
     runs-on: ubuntu-latest
     permissions:
       contents: write

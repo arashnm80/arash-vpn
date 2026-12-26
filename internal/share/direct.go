@@ -34,7 +34,7 @@ type cached struct {
 	until time.Time
 }
 
-func newDirect(servers func() []netip.AddrPort) (*direct, error) {
+func newDirect(servers func() []netip.AddrPort, changed func()) (*direct, error) {
 	d := &direct{servers: servers, cache: map[string]cached{}}
 	if runtime.GOOS != "windows" { // where there is no tunnel either
 		return d, nil
@@ -47,6 +47,10 @@ func newDirect(servers func() []netip.AddrPort) (*direct, error) {
 	if err != nil {
 		return nil, err
 	}
+	d.monitor.RegisterCallback(func(*control.Interface, int) {
+		d.forget() // another network may know names of its own
+		changed()
+	})
 	if err = d.network.Start(); err != nil {
 		return nil, err
 	}
@@ -55,6 +59,12 @@ func newDirect(servers func() []netip.AddrPort) (*direct, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+func (d *direct) forget() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	clear(d.cache)
 }
 
 func (d *direct) Close() {

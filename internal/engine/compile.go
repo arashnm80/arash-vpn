@@ -374,7 +374,8 @@ func compileDNS(c *config.Config) object {
 		}
 		return tagLocalDNS
 	}
-	var rules []object
+	// Answered here, without any server: see Engine.Alive.
+	rules := []object{{"domain": probeName, "action": "predefined", "rcode": "NOERROR", "answer": []string{probeName + ". 1 IN A " + probeAnswer}}}
 	for _, p := range c.Proxies {
 		if m := domainConditions(p.ServerNames); len(m) > 0 {
 			rules = append(rules, merge(m, object{"action": "route", "server": tagLocalDNS}))
@@ -404,8 +405,6 @@ func compileDNS(c *config.Config) object {
 		"strategy":        strategy,
 		"reverse_mapping": true,
 	}
-	if rules != nil {
-		o["rules"] = rules
-	}
+	o["rules"] = rules
 	return o
 }

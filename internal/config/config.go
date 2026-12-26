@@ -86,6 +86,8 @@ type Settings struct {
 	CheckUpdate bool   `json:"checkUpdate"`
 	// KillSwitch blocks traffic that is not in the tunnel, also when the app is closed.
 	KillSwitch bool `json:"killSwitch"`
+	// Statistics keeps daily totals per app, site, rule and route.
+	Statistics bool `json:"statistics"`
 	// DirectPort is a proxy on this computer that always goes direct; 0 is off.
 	DirectPort  int    `json:"directPort,omitempty"`
 	UpdateToken string `json:"updateToken,omitempty"` // GitHub token, for a private repository
@@ -106,10 +108,10 @@ func Default() *Config {
 		Shares:  []Share{},
 		Default: Target{Action: ActionProxy},
 		Settings: Settings{
-			BypassLAN:   true,
-			RemoteDNS:   "https://1.1.1.1/dns-query",
-			LogLevel:    "warn",
-			CheckUpdate: true,
+			BypassLAN:  true,
+			RemoteDNS:  "https://1.1.1.1/dns-query",
+			LogLevel:   "warn",
+			Statistics: true, CheckUpdate: true,
 		},
 	}
 }
@@ -123,7 +125,27 @@ func Dir() (string, error) {
 	return filepath.Join(base, "ArashVPN"), nil
 }
 
-func Load(path string) (*Config, error) {
+// If the file is damaged, for example by a power cut, the copy that Save kept
+// is used, and damaged tells what was wrong.
+func Load(path string) (c *Config, damaged error, err error) {
+	c, err = load(path)
+	if err == nil {
+		if _, statErr := os.Stat(path + ".bak"); errors.Is(statErr, os.ErrNotExist) {
+			if data, readErr := os.ReadFile(path); readErr == nil {
+				WriteFile(path+".bak", data)
+			}
+		}
+		return c, nil, nil
+	}
+	if _, statErr := os.Stat(path + ".bak"); statErr == nil {
+		if old, oldErr := load(path + ".bak"); oldErr == nil {
+			return old, err, nil
+		}
+	}
+	return nil, nil, err
+}
+
+func load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Default(), nil
@@ -150,8 +172,28 @@ func (c *Config) Save(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	if err := WriteFile(path, data); err != nil {
+		return err
+	}
+	return WriteFile(path+".bak", data)
+}
+
+// WriteFile replaces a file such that a crash or a power cut leaves either
+// the old or the new contents.
+func WriteFile(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync() // or the name could reach the disk before the contents
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

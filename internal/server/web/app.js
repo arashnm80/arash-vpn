@@ -195,7 +195,7 @@ $('#power').onclick = async () => {
 }
 
 // ---- tabs ----
-const views = { rules: viewRules, connections: viewConnections, proxies: viewProxies, shares: viewShares, settings: viewSettings, log: viewLog }
+const views = { rules: viewRules, connections: viewConnections, statistics: viewStatistics, proxies: viewProxies, shares: viewShares, settings: viewSettings, log: viewLog }
 let live = null // refreshes the open tab; null for tabs that do not change by themselves
 
 function show(name) { tab = name; render() }
@@ -387,36 +387,150 @@ function editRule(index, preset) {
 }
 
 // ---- connections ----
-let showClosed = true, filterText = ''
+// A table with headings that sort. columns: [key, title, numeric]
+function sortHead(columns, sort, redraw) {
+  return h('tr', {}, columns.map(([key, title, num]) => {
+    const active = sort.by === key
+    const th = h('th', { className: num ? 'num' : '' }, title && h('button', { onclick: () => {
+      sort.down = active ? !sort.down : !!num // the biggest numbers first, names from A
+      sort.by = key
+      redraw()
+    } }, title + (active ? (sort.down ? ' ↓' : ' ↑') : '')))
+    if (active) th.setAttribute('aria-sort', sort.down ? 'descending' : 'ascending')
+    return th
+  }))
+}
+
+function sorted(list, by, down) {
+  const compare = (a, b) => typeof a === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' })
+  return [...list].sort((a, b) => compare(a[by], b[by]) * (down ? -1 : 1))
+}
+
+const duration = ms => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`
+}
+const appName = path => path ? fileName(path) : 'Unknown'
+
+const connectionColumns = [
+  ['name', 'App'], ['to', 'Destination'], ['rule', 'Rule'], ['via', 'Route'],
+  ['start', 'Started', true], ['download', 'Down', true], ['upload', 'Up', true], ['', ''],
+]
+let showClosed = true, filterText = '', groupBy = ''
+const connectionSort = { by: 'start', down: true }, openGroups = new Set()
+
 function viewConnections() {
-  const body = h('tbody')
+  const body = h('tbody'), head = h('thead'), summary = h('p', { className: 'hint' })
   const empty = h('div', { className: 'empty' })
-  const table = h('div', { className: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {},
-    ['App', 'Destination', 'Rule', 'Route'].map(t => h('th', {}, t)), h('th', { className: 'num' }, 'Down'), h('th', { className: 'num' }, 'Up'), h('th'))), body))
-  live = async () => {
-    let list
-    try { list = await api('GET', 'connections') } catch { return }
+  const table = h('div', { className: 'scroll' }, h('table', {}, head, body))
+  let all = []
+  const row = c => h('tr', { className: c.closed ? 'closed' : '' },
+    h('td', { title: c.app }, c.name),
+    h('td', {}, c.to, h('small', {}, c.network.toUpperCase() + (c.host ? ' ' + c.dest : ''))),
+    h('td', {}, c.rule),
+    h('td', { className: c.closed ? '' : c.action }, c.via),
+    h('td', { className: 'num', title: new Date(c.start).toLocaleString() }, duration(Date.now() - c.start) + ' ago'),
+    h('td', { className: 'num' }, size(c.download)), h('td', { className: 'num' }, size(c.upload)),
+    h('td', {}, c.app && h('button', { className: 'link', onclick: () => editRule(undefined, { name: c.name, apps: [c.name] }) }, 'Add rule')))
+  const draw = () => {
+    head.replaceChildren(sortHead(connectionColumns, connectionSort, draw))
     const q = filterText.toLowerCase()
-    list = list.filter(c => (showClosed || !c.closed) && (!q || [c.app, c.host, c.dest, c.rule, c.via, c.network].join(' ').toLowerCase().includes(q)))
+    const list = sorted(all.filter(c => (showClosed || !c.closed) && (!q || [c.app, c.host, c.dest, c.rule, c.via, c.network].join(' ').toLowerCase().includes(q))),
+      connectionSort.by, connectionSort.down)
     table.hidden = !list.length
     empty.hidden = !!list.length
     empty.textContent = state.status === 'on' ? 'No connections match.' : 'Connect to see which app goes where. Blocked connections are not listed here.'
-    if (body.contains(document.activeElement)) return // do not pull a focused button away
-    body.replaceChildren(...list.slice(0, 300).map(c => h('tr', { className: c.closed ? 'closed' : '' },
-      h('td', { title: c.app }, c.app ? fileName(c.app) : 'Unknown'),
-      h('td', {}, c.host || c.dest, h('small', {}, c.network.toUpperCase() + (c.host ? ' ' + c.dest : ''))),
-      h('td', {}, c.rule),
-      h('td', { className: c.closed ? '' : c.action }, c.via),
-      h('td', { className: 'num' }, size(c.download)), h('td', { className: 'num' }, size(c.upload)),
-      h('td', {}, c.app && h('button', { className: 'link', onclick: () => editRule(undefined, { name: fileName(c.app), apps: [fileName(c.app)] }) }, 'Add rule')))))
+    const sum = (l, k) => l.reduce((n, c) => n + c[k], 0)
+    summary.textContent = list.length ? `${list.length} connections, ${size(sum(list, 'download'))} down, ${size(sum(list, 'upload'))} up` : ''
+    if (!groupBy) return body.replaceChildren(...list.slice(0, 300).map(row))
+    const groups = new Map()
+    for (const c of list) {
+      const key = String(c[groupBy])
+      if (!groups.has(key)) groups.set(key, { key, items: [], action: c.action })
+      groups.get(key).items.push(c)
+    }
+    const totals = [...groups.values()].map(g => ({ ...g, download: sum(g.items, 'download'), upload: sum(g.items, 'upload'), start: Math.max(...g.items.map(c => c.start)) }))
+    // Groups follow the chosen column where it has a total, and their name otherwise.
+    const by = ['download', 'upload', 'start'].includes(connectionSort.by) ? connectionSort.by : 'key'
+    body.replaceChildren(...sorted(totals, by, connectionSort.down).slice(0, 300).flatMap(g => {
+      const open = openGroups.has(g.key)
+      const line = h('tr', { className: 'group' },
+        h('td', { colSpan: 4 }, h('button', { onclick: () => { open ? openGroups.delete(g.key) : openGroups.add(g.key); draw() } },
+          h('span', { className: groupBy === 'via' ? g.action : '' }, (open ? '▾ ' : '▸ ') + g.key), h('small', {}, `${g.items.length} connections, ${g.items.filter(c => !c.closed).length} open`))),
+        h('td', { className: 'num' }, duration(Date.now() - g.start) + ' ago'),
+        h('td', { className: 'num' }, size(g.download)), h('td', { className: 'num' }, size(g.upload)), h('td'))
+      line.querySelector('button').setAttribute('aria-expanded', open)
+      return [line, ...(open ? g.items.slice(0, 100).map(row) : [])]
+    }))
   }
+  live = async () => {
+    try { all = await api('GET', 'connections') } catch { return }
+    all = all.map(c => ({ ...c, name: appName(c.app), to: c.host || c.dest }))
+    if (table.contains(document.activeElement) && document.activeElement.matches(':focus-visible')) return // do not pull a button away from the keyboard
+    draw()
+  }
+  const group = h('select', { 'aria-label': 'Group by', style: 'width:auto', onchange: e => { groupBy = e.target.value; openGroups.clear(); draw() } },
+    [['', 'Not grouped'], ['name', 'Group by app'], ['to', 'Group by destination'], ['rule', 'Group by rule'], ['via', 'Group by route'], ['network', 'Group by protocol']]
+      .map(([v, t]) => h('option', { value: v }, t)))
+  group.value = groupBy
   return [
     h('div', { className: 'bar' },
-      h('input', { type: 'search', placeholder: 'Filter by app, site or rule', 'aria-label': 'Filter connections', value: filterText, style: 'max-width:340px',
-        oninput: e => { filterText = e.target.value; live() } }),
-      h('label', {}, h('input', { type: 'checkbox', checked: showClosed, onchange: e => { showClosed = e.target.checked; live() } }), ' Show closed connections')),
+      h('input', { type: 'search', placeholder: 'Filter by app, site or rule', 'aria-label': 'Filter connections', value: filterText, style: 'max-width:300px',
+        oninput: e => { filterText = e.target.value; draw() } }), group,
+      h('label', {}, h('input', { type: 'checkbox', checked: showClosed, onchange: e => { showClosed = e.target.checked; draw() } }), ' Show closed connections'),
+      summary),
     table, empty,
   ]
+}
+
+// ---- statistics ----
+const statColumns = { app: 'App', site: 'Site', rule: 'Rule', route: 'Route', day: 'Day' }
+let statDays = 1, statBy = 'app', statOnly = {}
+const statSort = { by: 'total', down: true }
+
+function viewStatistics() {
+  const box = h('div')
+  let list = []
+  const label = (column, name) => column === 'app' ? appName(name) : column === 'day' ? new Date(name + 'T12:00').toLocaleDateString() : name
+  const load = async () => {
+    const q = new URLSearchParams({ days: statDays, by: statBy, ...statOnly })
+    try { list = await api('GET', 'statistics?' + q) } catch (e) { toast(upperFirst(e.message)); return }
+    list = list.map(t => ({ ...t, total: t.upload + t.download }))
+    draw()
+  }
+  const pick = (options, value, name, onchange) => {
+    const el = h('select', { 'aria-label': name, style: 'width:auto', onchange: e => onchange(e.target.value) }, options.map(([v, t]) => h('option', { value: v }, t)))
+    el.value = value
+    return el
+  }
+  const draw = () => {
+    const free = Object.keys(statColumns).filter(c => !(c in statOnly))
+    const all = list.reduce((n, t) => n + t.total, 0)
+    box.replaceChildren(
+      h('div', { className: 'bar' },
+        h('div', { className: 'choice', style: 'align-items:center' },
+          pick([[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days']], statDays, 'Period', v => { statDays = Number(v); load() }),
+          pick(free.map(c => [c, 'By ' + statColumns[c].toLowerCase()]), statBy, 'Group by', v => { statBy = v; load() }),
+          h('div', { className: 'chips' }, Object.entries(statOnly).map(([c, v]) => h('button', { 'aria-label': `Remove the filter ${statColumns[c]} ${label(c, v)}`,
+            onclick: () => { delete statOnly[c]; statBy = c; load() } }, `${statColumns[c]}: ${label(c, v)} ×`)))),
+        h('p', { className: 'hint' }, `${size(all)} in total`)),
+      list.length ? h('div', { className: 'scroll' }, h('table', {},
+        h('thead', {}, sortHead([['name', statColumns[statBy]], ['download', 'Down', true], ['upload', 'Up', true], ['total', 'Total', true], ['count', 'Connections', true]], statSort, draw)),
+        h('tbody', {}, sorted(list, statSort.by, statSort.down).slice(0, 500).map(t => h('tr', {},
+          h('td', { title: t.name }, free.length > 1 ? h('button', { className: 'link ' + (t.action || ''), onclick: () => {
+            statOnly = { ...statOnly, [statBy]: t.name }
+            const rest = free.filter(c => c !== statBy)
+            statBy = rest.includes('site') ? 'site' : rest.includes('app') ? 'app' : rest[0]
+            load()
+          } }, label(statBy, t.name)) : label(statBy, t.name)),
+          h('td', { className: 'num' }, size(t.download)), h('td', { className: 'num' }, size(t.upload)),
+          h('td', { className: 'num' }, size(t.total) + (all ? ` (${Math.round(t.total / all * 100)}%)` : '')),
+          h('td', { className: 'num' }, t.count.toLocaleString())))))) :
+        h('div', { className: 'empty' }, config.settings.statistics ? 'Nothing was counted in this period.' : 'Statistics are turned off in the settings.'),
+      h('p', { className: 'hint', style: 'margin-top:12px' }, 'Choose a name to see its details. The numbers stay on this computer. Shares and the direct proxy are not counted.'))
+  }
+  load()
+  return [box]
 }
 
 // ---- proxies ----
@@ -585,6 +699,11 @@ function viewSettings() {
     set('Check for updates', `This is version ${version.replace(/^v/, '')}. While on, the app looks for a new version once a day.`, toggle('checkUpdate', 'Check for updates')),
     set('GitHub access token', 'Only needed while the app’s GitHub repository is private. Use a fine-grained token that can only read this repository’s contents.', h('input', {
       type: 'password', value: s.updateToken || '', autocomplete: 'off', 'aria-label': 'GitHub access token', onchange: e => saveOrToast(c => { c.settings.updateToken = e.target.value }, 'Token saved') })),
+    set('Keep statistics', 'Daily totals per app, site, rule and route for the last 90 days. They are only stored on this computer.', h('div', { className: 'choice', style: 'width:auto;align-items:center' },
+      h('button', { className: 'button', onclick: async () => {
+        if (!confirm('Delete all statistics?')) return
+        try { await api('DELETE', 'statistics'); toast('Statistics deleted') } catch (e) { toast(upperFirst(e.message)) }
+      } }, 'Delete'), toggle('statistics', 'Keep statistics'))),
     set('Look for a new version now', 'If there is one, a button to install it appears at the top.', h('button', { className: 'button', onclick: checkUpdate }, 'Check now')),
     set('Quit', guard.active ? 'Disconnects and closes the app. Traffic stays blocked.' : 'Disconnects and closes the app.', h('button', { className: 'button danger', onclick: async () => {
       if (guard.active && !confirm('Traffic stays blocked after you quit, until Arash VPN connects again. To use the internet without it, press Cancel and turn off “Block traffic when the VPN is off” first.')) return

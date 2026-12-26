@@ -110,6 +110,10 @@ td { padding: 7px 12px; border-top: 1px solid var(--line); vertical-align: top; 
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap }
 tr.closed td { color: var(--soft) }
 td small { color: var(--soft); display: block }
+th button { font-weight: 600; white-space: nowrap }
+th button:hover, tr.group button:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px }
+tr.group td { background: var(--field) }
+tr.group button { text-align: left; font-weight: 600 }
 .empty { padding: 34px 24px; color: var(--soft); background: var(--sheet); border-radius: 10px }
 .log { font: 12.5px/1.55 Consolas, monospace; background: var(--sheet); border-radius: 10px; padding: 14px 16px; height: calc(100vh - 270px); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere }
 .log .error, .log .fatal { color: var(--block); margin: 0 } .log .warn { color: var(--warn) }
