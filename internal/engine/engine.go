@@ -202,6 +202,11 @@ func (e *Engine) open(ctx context.Context, cancel context.CancelFunc, c *config.
 		b.Close()
 		return nil, fmt.Errorf("start the tunnel: %w", err)
 	}
+	if err := platform.SetDNS(tunnelDNS); err != nil {
+		platform.SetDNS("")
+		b.Close()
+		return nil, fmt.Errorf("send DNS lookups into the tunnel: %w", err)
+	}
 	s := &session{
 		box: b, cancel: cancel, started: time.Now(),
 		traffic:    traffic,
@@ -313,6 +318,7 @@ func (e *Engine) closeCurrent() {
 		if e.Stuck != nil {
 			defer time.AfterFunc(30*time.Second, e.Stuck).Stop()
 		}
+		platform.SetDNS("")
 		if err := s.box.Close(); err != nil {
 			e.Logs.Add("warn", "Closing the tunnel: "+err.Error())
 		}

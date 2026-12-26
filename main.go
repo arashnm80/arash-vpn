@@ -1,4 +1,4 @@
-// Arash VPN sends a whole Windows PC, or chosen parts of it, through a SOCKS5 proxy.
+// Arash VPN sends a whole computer, or chosen parts of it, through a SOCKS5 proxy.
 package main
 
 import (
@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"github.com/arashnm80/arash-vpn/internal/config"
@@ -70,6 +71,16 @@ func main() {
 	}
 }
 
+// endings are the signals that ask the app to quit. Closing the terminal is
+// one of them, unless the app was started to outlive it.
+func endings() []os.Signal {
+	list := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		list = append(list, syscall.SIGHUP)
+	}
+	return list
+}
+
 func report(headless bool, text string) {
 	if headless {
 		fmt.Fprintln(os.Stderr, text)
@@ -102,7 +113,10 @@ func run(dir string, minimized, headless, connect, resume bool) error {
 		return platform.OpenUI(url)
 	}
 	if !platform.Elevated() {
-		return fmt.Errorf("Arash VPN needs administrator rights to create the network adapter")
+		if runtime.GOOS != "windows" {
+			return errors.New("Arash VPN needs administrator rights to create the network adapter: run it with sudo")
+		}
+		return errors.New("Arash VPN needs administrator rights to create the network adapter")
 	}
 	s, resumed, err := server.Start(dir, version, resume)
 	if err != nil {
@@ -116,7 +130,9 @@ func run(dir string, minimized, headless, connect, resume bool) error {
 	}()
 
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(signals, endings()...)
+	// Left behind if the app was ended by force; then nothing would be found.
+	platform.SetDNS("")
 	go func() {
 		<-signals
 		s.RequestQuit()

@@ -611,9 +611,36 @@ function statusLine(id, enabled) {
   } }
 }
 
+// shareHelp says what to check while a share does not work.
+function shareHelp(s) {
+  const box = h('div', { className: 'help', hidden: true })
+  let shown = ''
+  return { box, draw() {
+    const status = s.enabled ? (state.shares || {})[s.id]?.status : ''
+    if (status === shown) return
+    shown = status
+    box.hidden = status !== 'failed' && status !== 'waiting'
+    if (box.hidden) return
+    if (status === 'waiting') {
+      const p = config.proxies.find(p => p.id === s.proxyId)
+      box.replaceChildren(h('b', {}, 'What to check'), h('ul', {}, h('li', {}, `Start the program that provides ${p?.name || 'the proxy'}, and check that it still uses port ${p?.port}. The share then continues by itself.`)))
+      return
+    }
+    const ext = state.os === 'windows' ? '.exe' : ''
+    const direct = new Set(config.rules.filter(r => r.enabled && r.action === 'direct' && !r.domains && !r.ips && !r.countries && !r.ports && !r.network).flatMap(r => r.apps || []).map(a => fileName(a).toLowerCase()))
+    const missing = ['ssh' + ext, 'sshd' + ext].filter(a => !direct.has(a))
+    box.replaceChildren(h('b', {}, 'What to check'), h('ul', {},
+      h('li', {}, 'In a terminal, run ', h('code', {}, 'ssh ' + s.server), '. It must log in without asking for anything.'),
+      h('li', {}, `Close any SSH tunnel that you started yourself and that uses port ${s.port} on this server.`),
+      missing.length > 0 && h('li', {}, `This share goes around the VPN by itself, but SSH in a terminal follows your rules. If that fails while you are connected, let ${missing.join(' and ')} go direct. Tunnels made with ssh -D, -L or -R need this too. `,
+        h('button', { className: 'link', onclick: () => saveOrToast(c => c.rules.unshift({ id: newID(), enabled: true, name: 'SSH direct', apps: missing, action: 'direct' }), 'Rule added') }, 'Add this rule'))))
+  } }
+}
+
 function viewShares() {
   const statuses = []
   const status = (id, enabled) => { const s = statusLine(id, enabled); statuses.push(s); return s.line }
+  const help = s => { const x = shareHelp(s); statuses.push(x); return x.box }
   live = () => statuses.forEach(s => s.draw())
   const port = config.settings.directPort
   return [
@@ -627,7 +654,7 @@ function viewShares() {
       h('div', { className: 'choice', style: 'align-items:center' },
         h('input', { type: 'checkbox', className: 'switch', checked: s.enabled, 'aria-label': `Use ${s.name}`,
           onchange: e => saveOrToast(c => { c.shares[i].enabled = e.target.checked }) }),
-        h('button', { className: 'button', onclick: () => editShare(i) }, 'Edit'))))),
+        h('button', { className: 'button', onclick: () => editShare(i) }, 'Edit'))), help(s))),
     h('section', { className: 'sheet' }, h('div', { className: 'row' },
       h('div', {}, h('h3', {}, 'Direct proxy on this computer'),
         h('span', { className: 'hint' }, port ? `127.0.0.1:${port} always goes out direct, without the VPN` : 'For an app such as Firefox that should always go out without the VPN'),
@@ -677,7 +704,7 @@ function viewSettings() {
     [['error', 'Errors'], ['warn', 'Errors and warnings'], ['info', 'Every connection'], ['debug', 'Everything']].map(([v, t]) => h('option', { value: v }, t)))
   level.value = s.logLevel
   return [h('section', { className: 'sheet' },
-    set('Start when I sign in', 'Starts in the notification area, without an administrator prompt.', h('input', {
+    set('Start when I sign in', autostart.supported ? 'Starts in the notification area, without an administrator prompt.' : 'Only available on Windows.', h('input', {
       type: 'checkbox', className: 'switch', checked: autostart.enabled, disabled: !autostart.supported, 'aria-label': 'Start when I sign in',
       onchange: async e => {
         try { autostart = await api('PUT', 'autostart', { enabled: e.target.checked }) } catch (err) { toast(upperFirst(err.message)) }

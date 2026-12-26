@@ -1,6 +1,8 @@
+![Arash VPN: choose which apps and sites go through your proxy](docs/banner.png)
+
 # Arash VPN
 
-Arash VPN sends a Windows PC through a SOCKS5 proxy, and lets you decide per app, domain, IP address, country, port and protocol what goes through the proxy, what goes direct and what is blocked. It is an open-source alternative to Proxifier that covers UDP as well as TCP.
+Arash VPN sends a computer through a SOCKS5 proxy, and lets you decide per app, domain, IP address, country, port and protocol what goes through the proxy, what goes direct and what is blocked. It is an open-source alternative to Proxifier that covers UDP as well as TCP. It is made for Windows, and also runs on Linux and macOS.
 
 ![The rules page](docs/rules.png)
 
@@ -8,12 +10,40 @@ It is one executable of about 20 MB with no installer and no driver to set up. I
 
 ## Get started
 
-1. Download `arash-vpn.exe` from the [latest release](https://github.com/arashnm80/arash-vpn/releases/latest).
+1. Download the file for your computer:
+
+   | Computer | File |
+   | --- | --- |
+   | Windows 10 or 11, 64-bit (most PCs) | [arash-vpn.exe](https://github.com/arashnm80/arash-vpn/releases/latest/download/arash-vpn.exe) |
+   | Windows 11 on ARM, such as Snapdragon laptops | [arash-vpn-windows-arm64.exe](https://github.com/arashnm80/arash-vpn/releases/latest/download/arash-vpn-windows-arm64.exe) |
+   | Linux, 64-bit | arash-vpn-linux-amd64, see [Linux and macOS](#linux-and-macos) |
+   | Linux on 64-bit ARM, such as a Raspberry Pi | arash-vpn-linux-arm64 |
+   | Mac with Apple silicon (M1 or later) | arash-vpn-macos-arm64 |
+   | Mac with an Intel processor | arash-vpn-macos-amd64 |
+
 2. Run it. Windows asks for administrator rights, which creating a network adapter needs. The file is not code-signed, so SmartScreen may warn you.
 3. Add your SOCKS5 proxy and press **Test proxy**. The test tells you separately whether TCP and UDP work.
 4. Choose where **Everything else** goes, add rules, and press **Connect**.
 
 Closing the window leaves the app in the notification area. Settings are in `%AppData%\ArashVPN\config.json`; a proxy password is stored there as plain text.
+
+## Linux and macOS
+
+Put the file name for your computer from the table above in place of `arash-vpn-linux-amd64`:
+
+```bash
+curl -fL -o arash-vpn https://github.com/arashnm80/arash-vpn/releases/latest/download/arash-vpn-linux-amd64
+chmod +x arash-vpn
+sudo ./arash-vpn
+```
+
+It prints an address: open that in a browser to get the same page as on Windows. Keep the address private, because whoever has it controls the app. The app runs until you press Ctrl+C or close the terminal.
+
+On a Mac, download it with `curl` as above. macOS refuses to open the file if a browser downloaded it, because it is not signed by Apple.
+
+Rules, statistics, shares, updates and recovery after crashes work as on Windows, but these parts are missing: the tray icon, **Start when I sign in**, and **Block traffic when the VPN is off**. So while the app is closed or restarting, traffic goes out directly. If the app is ended by force on a Mac and websites are no longer found, start and quit it once, or restart the Mac.
+
+In rules, app names have no `.exe` here, for example `firefox`.
 
 ## Updates
 
@@ -127,12 +157,14 @@ curl --proxy socks5h://127.0.0.1:PORT https://example.com
 
 What you need:
 
-- The OpenSSH client that comes with Windows, and a key for logging in. A key with a passphrase must be loaded in the Windows **ssh-agent** service. Jump hosts and passwords are not supported.
+- The OpenSSH client that comes with Windows, and a key for logging in. A key with a passphrase must be loaded in the Windows **ssh-agent** service; on Linux and macOS, use a key without one. Jump hosts and passwords are not supported.
 - **Server** can be a name from `~/.ssh/config`, `user@address`, or `ssh://user@address:port`.
 - Connect once with `ssh` in a terminal first, to confirm the server's identity.
 - A Linux server that allows port forwarding.
 
 Shares run while the app is open, connected or not, and stop when you quit. A share reconnects when its connection drops, or when it stops carrying traffic. If an old SSH connection still holds the port on the server, the app ends that connection; if another program holds it, the app says so. When logging in as a user other than root, it can only end that user's own connections. A share does not start if its port would be open to other computers. Servers cannot reach this computer or its local network through a direct share.
+
+If a share does not work, the page says what to check. SSH that you start yourself in a terminal follows your rules, unlike a share. If such a tunnel (`ssh -D`, `-L` or `-R`) or login fails while you are connected, add a **Go direct** rule with `ssh.exe` and `sshd.exe` at the top.
 
 **Direct proxy on this computer**, on the same page, is a SOCKS5 and HTTP proxy for local apps that should always go direct. For Firefox, enter `127.0.0.1` and the port under **Settings, Network Settings, Manual proxy configuration**, as the HTTP proxy that is also used for HTTPS.
 

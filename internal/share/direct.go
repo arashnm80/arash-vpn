@@ -36,9 +36,6 @@ type cached struct {
 
 func newDirect(servers func() []netip.AddrPort, changed func()) (*direct, error) {
 	d := &direct{servers: servers, cache: map[string]cached{}}
-	if runtime.GOOS != "windows" { // where there is no tunnel either
-		return d, nil
-	}
 	var err error
 	if d.network, err = tun.NewNetworkUpdateMonitor(logger.NOP()); err != nil {
 		return nil, err
@@ -47,10 +44,6 @@ func newDirect(servers func() []netip.AddrPort, changed func()) (*direct, error)
 	if err != nil {
 		return nil, err
 	}
-	d.monitor.RegisterCallback(func(*control.Interface, int) {
-		d.forget() // another network may know names of its own
-		changed()
-	})
 	if err = d.network.Start(); err != nil {
 		return nil, err
 	}
@@ -58,6 +51,11 @@ func newDirect(servers func() []netip.AddrPort, changed func()) (*direct, error)
 		d.network.Close()
 		return nil, err
 	}
+	// After Start, which finds the present adapter: that is not a change.
+	d.monitor.RegisterCallback(func(*control.Interface, int) {
+		d.forget() // another network may know names of its own
+		changed()
+	})
 	return d, nil
 }
 
@@ -110,6 +108,10 @@ func (d *direct) dial(ctx context.Context, address string, public bool) (net.Con
 			continue
 		}
 		var c net.Conn
+		if runtime.GOOS != "windows" && isOwn(ip) {
+			// Never leaves this computer, and can't be reached through an adapter.
+			n = &net.Dialer{Timeout: n.Timeout}
+		}
 		if c, err = n.DialContext(ctx, "tcp4", net.JoinHostPort(ip.String(), port)); err == nil {
 			return c, nil
 		}
@@ -150,9 +152,6 @@ func (d *direct) lookup(ctx context.Context, host string) ([]netip.Addr, error) 
 	d.mu.Unlock()
 	if ok && time.Now().Before(hit.until) {
 		return hit.ips, nil
-	}
-	if runtime.GOOS != "windows" {
-		return net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
 	}
 	n, err := d.dialer()
 	if err != nil {

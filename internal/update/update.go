@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -20,9 +21,24 @@ import (
 
 const (
 	latestURL = "https://api.github.com/repos/arashnm80/arash-vpn/releases/latest"
-	assetName = "arash-vpn.exe"
 	maxSize   = 200 << 20
 )
+
+var assetName = assetFor(runtime.GOOS, runtime.GOARCH)
+
+// assetFor names the file of a release for one kind of computer. The first
+// name is older than the others.
+func assetFor(system, arch string) string {
+	switch {
+	case system == "windows" && arch == "amd64":
+		return "arash-vpn.exe"
+	case system == "windows":
+		return "arash-vpn-windows-" + arch + ".exe"
+	case system == "darwin":
+		return "arash-vpn-macos-" + arch
+	}
+	return "arash-vpn-" + system + "-" + arch
+}
 
 var ErrNoRelease = errors.New("no release is visible. If the GitHub repository is private, enter an access token first")
 
@@ -230,7 +246,7 @@ type writerFunc func([]byte)
 
 func (f writerFunc) Write(p []byte) (int, error) { f(p); return len(p), nil }
 
-// swap relies on Windows letting a running executable be renamed, though not
+// swap works on a running executable: Windows lets it be renamed, though not
 // overwritten or deleted.
 func (u *Updater) swap(fresh string) error {
 	old := u.exe + ".old"

@@ -475,7 +475,6 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	out = get(leakExe, "http", "https://github.com/robots.txt")
 	check("a site with a Direct rule works", strings.Contains(out, "HTTP 200"), out)
 
-
 	replaceable := func() error { // the app deletes this once the old version has ended
 		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
 			if _, err := os.Stat(vpnExe + ".old"); errors.Is(err, os.ErrNotExist) {

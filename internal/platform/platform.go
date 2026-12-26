@@ -1,5 +1,5 @@
-// Package platform contains the operating-system specific parts. Windows is
-// the supported target; Linux exists so the engine can be developed and tested.
+// Package platform contains the operating-system specific parts. The tray
+// icon, the kill switch and starting at sign-in only exist on Windows.
 package platform
 
 type Process struct {

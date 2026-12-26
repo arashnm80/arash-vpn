@@ -33,6 +33,8 @@ type target struct {
 	unusable error
 }
 
+var agentName = map[bool]string{true: "the Windows ssh-agent service", false: "ssh-agent"}[runtime.GOOS == "windows"]
+
 var sshOptions []string // for the tests
 
 // findTarget asks the installed ssh program, so that names, ports and keys
@@ -48,17 +50,19 @@ func findTarget(ctx context.Context, server string) (*target, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, append(sshOptions, "-G", server)...)
-	hideWindow(cmd)
+	home := asUser(cmd)
 	var problem bytes.Buffer
 	cmd.Stderr = &problem
 	out, err := cmd.Output()
 	if errors.Is(err, exec.ErrNotFound) {
-		return nil, errors.New("the OpenSSH client is not installed; add it under Windows Settings, Optional features")
+		if runtime.GOOS == "windows" {
+			return nil, errors.New("the OpenSSH client is not installed; add it under Windows Settings, Optional features")
+		}
+		return nil, errors.New("the OpenSSH client is not installed")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the SSH settings for %s: %w %s", server, err, strings.TrimSpace(problem.String()))
 	}
-	home, _ := os.UserHomeDir()
 	t := parseTarget(server, string(out), home)
 	return t, t.unusable
 }
@@ -162,7 +166,7 @@ func (t *target) clientConfig() (c *ssh.ClientConfig, closeAgent func(), err err
 	if len(signers) == 0 {
 		closeAgent()
 		if locked != nil {
-			return nil, nil, fmt.Errorf("the key %s has a passphrase; add it to the Windows ssh-agent service with ssh-add", locked[0])
+			return nil, nil, fmt.Errorf("the key %s has a passphrase; add it to %s with ssh-add", locked[0], agentName)
 		}
 		return nil, nil, fmt.Errorf("no SSH key was found for %s; logging in with a password is not supported", t.name)
 	}

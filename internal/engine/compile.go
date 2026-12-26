@@ -2,6 +2,7 @@ package engine
 
 import (
 	"net/netip"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -19,7 +20,11 @@ const (
 func proxyTag(p config.Proxy) string { return "proxy-" + p.ID }
 func dnsTag(p config.Proxy) string   { return "dns-" + p.ID }
 
+// interfaceName is empty on macOS, which only knows names like utun4.
+var interfaceName = map[bool]string{false: "arash-vpn"}[runtime.GOOS == "darwin"]
+
 const (
+	tunnelDNS  = "172.19.88.2" // answered inside the tunnel
 	tunnelIPv4 = "172.19.88.1/30"
 	tunnelIPv6 = "fdfe:dcba:9888::1/126"
 )
@@ -339,7 +344,7 @@ func compile(c *config.Config, env environment) compiled {
 			"inbounds": []object{{
 				"type":           "tun",
 				"tag":            "tun",
-				"interface_name": "arash-vpn",
+				"interface_name": interfaceName,
 				"address":        addresses,
 				"auto_route":     true,
 				"strict_route":   true,

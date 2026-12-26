@@ -95,6 +95,10 @@ dialog footer .gap { flex: 1 }
 
 .sheet { background: var(--sheet); border-radius: 10px; padding: 18px 20px; margin-bottom: 12px }
 .sheet h3 { font-size: 17px }
+.help { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); max-width: 80ch }
+.help ul { padding-left: 20px; margin-top: 4px }
+.help li + li { margin-top: 6px }
+.help code { font-family: Consolas, ui-monospace, monospace; overflow-wrap: anywhere }
 .sheet .row { display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap }
 .sheet .row > :first-child { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere }
 .result { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line) }

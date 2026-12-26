@@ -7,8 +7,10 @@ import (
 	"syscall"
 )
 
-func hideWindow(c *exec.Cmd) {
+func asUser(c *exec.Cmd) string {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	home, _ := os.UserHomeDir()
+	return home
 }
 
 func dialAgent(path string) (io.ReadWriteCloser, error) {

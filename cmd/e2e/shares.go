@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	osuser "os/user"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -51,6 +52,9 @@ func startSSH() (s *sshServer, clean func(), err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, nil, err
+	}
+	if u, err := osuser.Lookup(os.Getenv("SUDO_USER")); err == nil && os.Getenv("SUDO_USER") != "" {
+		home = u.HomeDir // the app uses the keys of the person behind sudo
 	}
 	dir := filepath.Join(home, ".ssh")
 	os.MkdirAll(dir, 0o700)

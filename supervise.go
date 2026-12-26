@@ -8,7 +8,6 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/arashnm80/arash-vpn/internal/config"
@@ -50,7 +49,7 @@ func keepRunning(dir string, headless bool) {
 	args := append(slices.Clone(os.Args[1:]), "--supervised")
 	wait := time.Second
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(stop, endings()...)
 	for {
 		cmd := exec.Command(exe, args...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

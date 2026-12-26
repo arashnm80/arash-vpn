@@ -1,19 +1,10 @@
 package main
 
 import (
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
-
-func freeze(pid int, d time.Duration) error {
-	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-		return err
-	}
-	time.Sleep(d)
-	return syscall.Kill(pid, syscall.SIGCONT)
-}
 
 func breakTunnel() error {
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)

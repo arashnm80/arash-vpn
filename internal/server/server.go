@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -390,14 +391,15 @@ func (s *Server) handler() http.Handler {
 		s.mu.Unlock()
 		reply(w, struct {
 			engine.State
-			Pending bool `json:"pending"`
-			Waiting bool `json:"waiting"`
+			OS      string `json:"os"`
+			Pending bool   `json:"pending"`
+			Waiting bool   `json:"waiting"`
 			// SystemProxy is set when Windows sends apps to a proxy directly.
 			SystemProxy string                 `json:"systemProxy,omitempty"`
 			KillSwitch  guardState             `json:"killSwitch"`
 			Update      update.Status          `json:"update"`
 			Shares      map[string]share.State `json:"shares"`
-		}{st, pending, waiting, platform.SystemProxy(), s.guard.state(), s.Update.Status(), s.shares.States()})
+		}{st, runtime.GOOS, pending, waiting, platform.SystemProxy(), s.guard.state(), s.Update.Status(), s.shares.States()})
 	})
 	api.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()

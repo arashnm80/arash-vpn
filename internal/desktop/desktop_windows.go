@@ -36,6 +36,7 @@ func Run(s *server.Server) {
 			last, offered, blocking := engine.StatusOff, "", false
 			tick := time.NewTicker(time.Second)
 			defer tick.Stop()
+			icons := windowIcons{}
 			for {
 				select {
 				case <-show.ClickedCh:
@@ -72,6 +73,7 @@ func Run(s *server.Server) {
 					systray.Quit()
 					return
 				case <-tick.C:
+					icons.update()
 				}
 				if latest := s.Update.Status().Latest; latest != offered {
 					offered = latest
