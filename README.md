@@ -33,7 +33,7 @@ It is one executable of about 20 MB with no installer and no driver to set up. I
 3. Add your SOCKS5 proxy and press **Test proxy**. The test tells you separately whether TCP and UDP work.
 4. Choose where **Everything else** goes, add rules, and press **Connect**.
 
-Closing the window leaves the app in the notification area. Settings are in `%AppData%\ArashVPN\config.json`; a proxy password is stored there as plain text.
+Closing the window leaves the app in the notification area. Click its icon there to show the window, and again to minimize it. Settings are in `%AppData%\ArashVPN\config.json`; a proxy password is stored there as plain text.
 
 ## Linux and macOS
 

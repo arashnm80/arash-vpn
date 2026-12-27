@@ -19,7 +19,15 @@ var iconOn []byte
 var iconOff []byte
 
 // Run shows the tray icon and blocks until the user quits.
-func Run(s *server.Server) {
+func Run(s *server.Server, show bool) {
+	defer func() {
+		if s.Restarting() == nil {
+			closeWindows(uiWindows())
+		}
+	}()
+	if show {
+		go Show(s.URL())
+	}
 	go func() {
 		icons := windowIcons{}
 		for {
@@ -59,8 +67,8 @@ func tray(s *server.Server) {
 		systray.SetIcon(iconOff)
 		systray.SetTooltip("Arash VPN: off")
 		s.Engine.Logs.Add("info", "The tray icon is there")
-		open := func() { platform.OpenUI(s.URL()) }
-		systray.SetOnTapped(open)
+		open := func() { go Show(s.URL()) }
+		systray.SetOnTapped(clicked(s.URL()))
 		show := systray.AddMenuItem("Open", "")
 		toggle := systray.AddMenuItem("Connect", "")
 		allow := systray.AddMenuItem("Stop blocking traffic", "")

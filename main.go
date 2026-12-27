@@ -110,7 +110,7 @@ func run(dir string, minimized, headless, connect, resume bool) error {
 		if minimized || headless {
 			return nil
 		}
-		return platform.OpenUI(url)
+		return desktop.Show(url)
 	}
 	if !platform.Elevated() {
 		if runtime.GOOS != "windows" {
@@ -145,10 +145,10 @@ func run(dir string, minimized, headless, connect, resume bool) error {
 		<-s.Quit
 		return nil
 	}
-	if !minimized && !resumed {
-		platform.OpenUI(s.URL())
+	if !resumed {
+		desktop.CloseOld() // windows of an instance that was ended by force
 	}
-	desktop.Run(s)
+	desktop.Run(s, !minimized && !resumed)
 	return nil
 }
 

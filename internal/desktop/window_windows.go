@@ -42,12 +42,7 @@ func (w windowIcons) update() {
 		sendMessage.Call(window, message, kind, icon, 2 /* not if it hangs */, 200, uintptr(unsafe.Pointer(&result)))
 		return result
 	}
-	var window uintptr
-	for {
-		window, _, _ = findWindow.Call(0, window, uintptr(unsafe.Pointer(windowClass)), uintptr(unsafe.Pointer(windowTitle)))
-		if window == 0 {
-			return
-		}
+	for _, window := range uiWindows() {
 		dpi, _, _ := windowDPI.Call(window)
 		if dpi == 0 {
 			dpi = 96

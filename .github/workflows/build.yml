@@ -69,9 +69,33 @@ jobs:
           $tray = (Invoke-RestMethod "http://$($s.host)/api/logs?since=0" -Headers $h).text -contains "The tray icon is there"
           "tray icon: $tray"
           if (-not $tray -and "${{ matrix.arch }}" -eq "amd64") { throw "no tray icon" } # the ARM machine has no taskbar
+          if ($tray) {
+            # Clicks as the taskbar reports them. There must never be a second window.
+            Add-Type -Namespace W -Name U -MemberDefinition @"
+          [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr after, string c, string t);
+          [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b);
+          [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
+          "@
+            function Windows { $w = [IntPtr]::Zero; while (($w = [W.U]::FindWindowExW([IntPtr]::Zero, $w, "Chrome_WidgetWin_1", "Arash VPN")) -ne [IntPtr]::Zero) { $w } }
+            function State { $l = @(Windows); if ($l.Count -eq 1) { if ([W.U]::IsIconic($l[0])) { "minimized" } else { "shown" } } else { "$($l.Count) windows" } }
+            function Click { [W.U]::PostMessageW([W.U]::FindWindowExW([IntPtr]::Zero, [IntPtr]::Zero, "SystrayClass", [NullString]::Value), 0x401, [IntPtr]::Zero, [IntPtr]0x202) | Out-Null }
+            function Expect($what, $want) { $got = State; "${what}: $got"; if ($got -ne $want) { throw "expected: $want" } }
+            Expect "at the start" "shown"
+            Click; Start-Sleep 2; Expect "click" "minimized"
+            Click; Start-Sleep 2; Expect "click" "shown"
+            Click; Click; Start-Sleep 2; Expect "double click" "minimized"
+            $other = Start-Process dist/arash-vpn.exe -ArgumentList "--dir", $dir -PassThru; Start-Sleep 3; Expect "started again" "shown"
+            Windows | ForEach-Object { [W.U]::PostMessageW($_, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+            Start-Sleep 2; Expect "closed" "0 windows"
+            1..6 | ForEach-Object { Click; Start-Sleep -Milliseconds 60 }; Start-Sleep 6; Expect "six quick clicks" "shown"
+            $note = Start-Process notepad -PassThru; Start-Sleep 4
+            Click; Start-Sleep 2; Expect "click while covered" "shown"
+            Stop-Process -Id $note.Id -ErrorAction SilentlyContinue
+          }
           "memory: {0:N0} MB private" -f ((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
           Invoke-RestMethod "http://$($s.host)/api/quit" -Method Post -Headers $h | Out-Null
           if (-not $app.WaitForExit(10000)) { Start-Sleep 15; Get-Content "$dir\crash.log"; throw "the app did not quit" }
+          if ($tray) { Start-Sleep 2; Expect "after quitting" "0 windows" }
       - run: mv dist/arash-vpn.exe dist/${{ matrix.file }}
         if: matrix.arch != 'amd64'
       - uses: actions/upload-artifact@v4
