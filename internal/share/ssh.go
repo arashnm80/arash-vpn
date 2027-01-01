@@ -23,14 +23,16 @@ import (
 
 // target is a server as the user's own SSH settings describe it.
 type target struct {
-	name     string // as the user wrote it
-	address  string // host:port
-	hostKey  string // what known_hosts calls it
-	user     string
-	keys     []string
-	known    []string
-	agent    string
-	unusable error
+	name      string // as the user wrote it
+	address   string // host:port
+	hostKey   string // what known_hosts calls it
+	user      string
+	keys      []string
+	known     []string
+	agent     string
+	via       string // a SOCKS5 proxy to connect through, or ""
+	viaTarget string // what to ask it for
+	unusable  error
 }
 
 var agentName = map[bool]string{true: "the Windows ssh-agent service", false: "ssh-agent"}[runtime.GOOS == "windows"]
@@ -76,7 +78,7 @@ func parseTarget(server, settings, home string) *target {
 		}
 		return filepath.FromSlash(strings.ReplaceAll(strings.ReplaceAll(path, "%d", home), "__PROGRAMDATA__", os.Getenv("ProgramData")))
 	}
-	host, port, alias := "", "22", ""
+	host, port, alias, command := "", "22", "", ""
 	for _, line := range strings.Split(settings, "\n") {
 		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
 		switch strings.ToLower(key) {
@@ -96,10 +98,20 @@ func parseTarget(server, settings, home string) *target {
 			for _, f := range splitPaths(value) {
 				t.known = append(t.known, expand(f))
 			}
-		case "proxyjump", "proxycommand":
-			if value != "" && value != "none" {
-				t.unusable = fmt.Errorf("%s is reached through %s in your SSH settings, which is not supported here", server, key)
+		case "proxycommand":
+			if value != "none" {
+				command = value
 			}
+		case "proxyjump":
+			if value != "" && value != "none" {
+				t.unusable = fmt.Errorf("%s is reached through a jump host (ProxyJump) in your SSH settings, which is not supported here", server)
+			}
+		}
+	}
+	if command != "" {
+		var ok bool
+		if t.via, t.viaTarget, ok = proxyOf(command, strings.Trim(host, "[]"), port); !ok {
+			t.unusable = fmt.Errorf("this ProxyCommand in your SSH settings for %s is not supported here: %s. Only a SOCKS5 proxy works, for example: nc -X 5 -x 127.0.0.1:1080 %%h %%p", server, command)
 		}
 	}
 	// On Windows this may be DOMAIN\name.

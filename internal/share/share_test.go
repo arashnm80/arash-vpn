@@ -460,6 +460,73 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
+func TestProxyOf(t *testing.T) {
+	for command, want := range map[string]string{
+		`C:/cygwin64/bin/nc.exe -x 127.0.0.1:10808 -X 5 %h %p`:                    "127.0.0.1:10808 h:22",
+		`"C:\Program Files\nc.exe" -X5 -x127.0.0.1:1 %h %p`:                       "127.0.0.1:1 h:22",
+		`exec nc -v -w 10 -x localhost other 2222`:                                "localhost:1080 other:2222",
+		`ncat --proxy 127.0.0.1:1 --proxy-type=socks5 %h %p`:                      "127.0.0.1:1 h:22",
+		`"C:\Program Files\Git\mingw64\bin\connect.exe" -S 127.0.0.1:10808 %h %p`: "127.0.0.1:10808 h:22",
+		`nc -X connect -x 127.0.0.1:1 %h %p`:                                      "",
+		`nc -X 4 -x 127.0.0.1:1 %h %p`:                                            "",
+		`nc -P me -x 127.0.0.1:1 %h %p`:                                           "",
+		`ncat --proxy 127.0.0.1:1 %h %p`:                                          "",
+		`nc %h %p`:                                                                "",
+		`nc -x`:                                                                   "",
+		`ssh -W %h:%p gate`:                                                       "",
+		`cloudflared access ssh --hostname %h`:                                    "",
+	} {
+		via, address, ok := proxyOf(command, "h", "22")
+		if got := strings.TrimSpace(via + " " + address); got != want || ok != (want != "") {
+			t.Errorf("%s: %q", command, got)
+		}
+	}
+}
+
+// The server is only reached through a proxy, which also comes and goes.
+func TestServerBehindProxy(t *testing.T) {
+	s, web := start(t, ""), site(t)
+	port := freePort(t)
+	settings := filepath.Join(s.dir, "ssh_config")
+	data, _ := os.ReadFile(settings)
+	// The name can only be resolved by the proxy.
+	known, _ := os.ReadFile(filepath.Join(s.dir, "known_hosts"))
+	os.WriteFile(filepath.Join(s.dir, "known_hosts"), []byte(strings.Replace(string(known), "127.0.0.1", "hidden.invalid", 1)), 0o600)
+	os.WriteFile(settings, fmt.Appendf([]byte(strings.Replace(string(data), "HostName 127.0.0.1", "HostName hidden.invalid", 1)),
+		" ProxyCommand C:/cygwin64/bin/nc.exe -x 127.0.0.1:%d -X 5 %%h %%p\n", port), 0o600)
+	var through atomic.Int32
+	run := func() (stop func()) {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := newProxy(func(ctx context.Context, address string) (net.Conn, error) {
+			through.Add(1)
+			return net.Dial("tcp", strings.Replace(address, "hidden.invalid", "127.0.0.1", 1))
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { serve(ctx, l, p.handle); p.Close(); close(done) }()
+		return func() { cancel(); <-done }
+	}
+	m := s.manager(t)
+	waitFor(t, m, StatusFailed)
+	if got := m.States()["a"].Error; !strings.Contains(got, fmt.Sprintf("the proxy at 127.0.0.1:%d does not answer", port)) {
+		t.Error(got)
+	}
+	stop := run()
+	waitFor(t, m, StatusOn)
+	s.works(t, web)
+	if through.Load() != 1 {
+		t.Error("connections through the proxy:", through.Load())
+	}
+	stop()
+	waitFor(t, m, StatusFailed)
+	defer run()()
+	waitFor(t, m, StatusOn)
+	s.works(t, web)
+}
+
 func (d *direct) dialAny(ctx context.Context, address string) (net.Conn, error) {
 	return d.dial(ctx, address, false)
 }

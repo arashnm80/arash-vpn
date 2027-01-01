@@ -166,6 +166,7 @@ curl --proxy socks5h://127.0.0.1:PORT https://example.com
 What you need:
 
 - The OpenSSH client that comes with Windows, and a key for logging in. A key with a passphrase must be loaded in the Windows **ssh-agent** service; on Linux and macOS, use a key without one. Jump hosts and passwords are not supported.
+- If the server can only be reached through a SOCKS5 proxy, put that in `~/.ssh/config` as for `ssh` itself, for example `ProxyCommand nc -X 5 -x 127.0.0.1:10808 %h %p`. The app recognizes `nc`, `ncat` and `connect` with a SOCKS5 proxy without a password, and connects to the proxy itself instead of running the command. Other commands are not supported.
 - **Server** can be a name from `~/.ssh/config`, `user@address`, or `ssh://user@address:port`.
 - Connect once with `ssh` in a terminal first, to confirm the server's identity.
 - A Linux server that allows port forwarding.

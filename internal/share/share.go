@@ -301,9 +301,9 @@ func (m *Manager) serveRemote(ctx context.Context, j job, nudge <-chan struct{})
 		return err
 	}
 	defer closeAgent()
-	raw, err := m.direct.dial(ctx, t.address, false)
+	raw, err := m.dialServer(ctx, t)
 	if err != nil {
-		return fmt.Errorf("connect to %s: %w", t.name, err)
+		return err
 	}
 	defer raw.Close()
 	defer context.AfterFunc(ctx, func() { raw.Close() })()
