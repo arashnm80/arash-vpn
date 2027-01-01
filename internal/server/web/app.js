@@ -163,6 +163,7 @@ async function installUpdate() {
   installing = true
   state.update = { ...state.update, error: '', busy: true, progress: 0 }
   renderStatus()
+  if (live) live()
   try { await api('POST', 'update/install') } catch (e) { installing = false; toast(e.message) }
 }
 
@@ -170,9 +171,10 @@ async function checkUpdate() {
   toast('Checking for updates')
   try {
     const u = await api('POST', 'update/check')
-    toast(u.latest ? `Version ${u.latest.slice(1)} is available` : 'You have the latest version')
+    toast(u.latest ? '' : 'You have the latest version') // a new one is offered where it can be installed
   } catch (e) { toast(upperFirst(e.message)) }
-  refresh()
+  await refresh()
+  if (live) live()
 }
 
 async function connect() {
@@ -703,6 +705,16 @@ function viewSettings() {
   const level = h('select', { 'aria-label': 'Log detail', onchange: e => saveOrToast(c => { c.settings.logLevel = e.target.value }) },
     [['error', 'Errors'], ['warn', 'Errors and warnings'], ['info', 'Every connection'], ['debug', 'Everything']].map(([v, t]) => h('option', { value: v }, t)))
   level.value = s.logLevel
+  const check = h('button', { className: 'button' }), found = h('span', {})
+  live = () => {
+    const u = state.update || {}, busy = u.busy || installing
+    found.textContent = busy ? 'The update is being installed.' : u.latest ? `Version ${u.latest.slice(1)} is available. Updating takes a moment and reconnects.` : 'The app can also be updated from here.'
+    check.textContent = u.latest || busy ? 'Update now' : 'Check now'
+    check.className = u.latest || busy ? 'button main' : 'button'
+    check.onclick = u.latest ? installUpdate : checkUpdate
+    check.disabled = busy
+  }
+  live()
   return [h('section', { className: 'sheet' },
     set('Start when I sign in', autostart.supported ? 'Starts in the notification area, without an administrator prompt.' : 'Only available on Windows.', h('input', {
       type: 'checkbox', className: 'switch', checked: autostart.enabled, disabled: !autostart.supported, 'aria-label': 'Start when I sign in',
@@ -731,7 +743,7 @@ function viewSettings() {
         if (!confirm('Delete all statistics?')) return
         try { await api('DELETE', 'statistics'); toast('Statistics deleted') } catch (e) { toast(upperFirst(e.message)) }
       } }, 'Delete'), toggle('statistics', 'Keep statistics'))),
-    set('Look for a new version now', 'If there is one, a button to install it appears at the top.', h('button', { className: 'button', onclick: checkUpdate }, 'Check now')),
+    set('Look for a new version now', found, check),
     set('Quit', guard.active ? 'Disconnects and closes the app. Traffic stays blocked.' : 'Disconnects and closes the app.', h('button', { className: 'button danger', onclick: async () => {
       if (guard.active && !confirm('Traffic stays blocked after you quit, until Arash VPN connects again. To use the internet without it, press Cancel and turn off “Block traffic when the VPN is off” first.')) return
       await api('POST', 'quit').catch(() => {}); refresh() } }, 'Quit Arash VPN')))]

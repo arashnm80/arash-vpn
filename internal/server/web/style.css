@@ -32,6 +32,9 @@ nav { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--l
 nav button { padding: 9px 12px 10px; color: var(--soft); border-bottom: 3px solid transparent }
 nav button[aria-selected=true] { color: var(--ink); border-color: var(--ink) }
 
+/* Always in view: notices have buttons, and can appear while the page is scrolled down. */
+#notices { position: sticky; top: 0; z-index: 1; max-height: 50vh; overflow-y: auto }
+html:has(.notice) { scroll-padding-top: 90px }
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 28px; background: var(--warn-bg); border-bottom: 1px solid var(--line) }
 .notice.bad { background: var(--bad-bg) }
 .notice span { max-width: 88ch; overflow-wrap: anywhere }
