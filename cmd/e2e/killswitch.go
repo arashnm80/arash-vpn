@@ -213,8 +213,9 @@ func runKillSwitch(app string, rounds int) error {
 	}
 	socksExe, err1 := copyTo(self, "SocksD.exe")
 	leakExe, err2 := copyTo(self, "AppProxied.exe")
+	tunnelExe, err4 := copyTo(self, "AppTunnel.exe")
 	vpnExe, err3 := copyTo(app, "arash-vpn.exe") // replaced later, as an update does
-	if err := errors.Join(err1, err2, err3); err != nil {
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		return err
 	}
 	unblock := func() (string, error) {
@@ -272,8 +273,9 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	os.MkdirAll(dir, 0o700)
 	const lookedUp, other = "example.com", "example.org"
 	cfg := map[string]any{
-		"proxies":  []any{map[string]any{"id": "p", "name": "Test", "host": "127.0.0.1", "port": 18080, "udp": "socks5", "serverNames": []string{lookedUp}}},
-		"rules":    []any{map[string]any{"id": "1", "enabled": true, "name": "direct site", "domains": []string{"github.com"}, "action": "direct"}},
+		"proxies": []any{map[string]any{"id": "p", "name": "Test", "host": "127.0.0.1", "port": 18080, "udp": "socks5", "serverNames": []string{lookedUp}}},
+		"rules": []any{map[string]any{"id": "1", "enabled": true, "name": "direct site", "domains": []string{"github.com"}, "action": "direct"},
+			map[string]any{"id": "2", "enabled": true, "name": "dns tunnel", "apps": []string{"AppTunnel.exe"}, "action": "direct", "directDns": true}},
 		"default":  map[string]any{"action": "proxy"},
 		"settings": map[string]any{"bypassLan": true, "remoteDns": "tcp://198.51.100.53", "logLevel": "info"},
 	}
@@ -474,6 +476,11 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 	check("UDP works too", strings.Contains(out, "PROXY udp"), out)
 	out = get(leakExe, "http", "https://github.com/robots.txt")
 	check("a site with a Direct rule works", strings.Contains(out, "HTTP 200"), out)
+	const resolvers = "8.8.8.8:53,1.1.1.1:53,9.9.9.9:53"
+	out = get(tunnelExe, "dns", resolvers)
+	check("an app with direct DNS reaches every server", strings.Count(out, "REAL") == 3, out)
+	out = get(leakExe, "dns", resolvers)
+	check("another app's DNS stays in the tunnel", strings.Count(out, "HIJACKED") == 3, out)
 
 	replaceable := func() error { // the app deletes this once the old version has ended
 		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
@@ -570,6 +577,8 @@ New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8::/32 -NextHop fe80::
 		return err
 	}
 	check("the local network stays reachable", seen["local network"] > 0, seen)
+	out = get(tunnelExe, "dns", resolvers)
+	check("direct DNS is blocked too", strings.Count(out, "NOTHING") == 3, out)
 	out = get(leakExe, "lookup", lookedUp)
 	check("the proxy server's name can be found", strings.Contains(out, "FOUND"), out)
 	out = get(leakExe, "lookup", other)

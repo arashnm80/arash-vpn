@@ -56,10 +56,13 @@ func (g *directGuard) RoutedPacketConnection(_ context.Context, conn N.PacketCon
 	if outbound.Tag() != tagDirect {
 		return conn
 	}
-	return &directPacketConn{
-		PacketConn: conn, guard: g, metadata: metadata,
-		allowed: map[netip.AddrPort]bool{metadata.Destination.AddrPort(): true}, last: time.Now(),
+	c := &directPacketConn{PacketConn: conn, guard: g, metadata: metadata, allowed: map[netip.AddrPort]bool{}, last: time.Now()}
+	// The engine remembers the owner of a port for 200 ms, so it may have
+	// taken this app for the one before. For DNS, look again at the first packet.
+	if metadata.Destination.Port != 53 {
+		c.allowed[metadata.Destination.AddrPort()] = true
 	}
+	return c
 }
 
 // direct tells whether the rules send a new flow from this app there directly.
@@ -108,9 +111,14 @@ func (c *directPacketConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 
 func (c *directPacketConn) check(destination M.Socksaddr) bool {
 	now := time.Now()
-	idle := now.Sub(c.last) >= 50*time.Millisecond // time enough for another app to have been given the port
-	c.last = now
 	to := destination.AddrPort()
+	idle := now.Sub(c.last) >= 50*time.Millisecond // time enough for another app to have been given the port
+	if to.Port() == 53 {
+		// Apps share resolvers, so the next owner of the port may well ask the
+		// same one. Its queries must not leak even if it gets the port at once.
+		idle = true
+	}
+	c.last = now
 	known := c.allowed[to]
 	if known && !idle {
 		return true

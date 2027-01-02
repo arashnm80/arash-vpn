@@ -182,6 +182,7 @@ If a share does not work, the page says what to check. SSH that you start yourse
 ## Good to know
 
 - **DNS.** Windows looks names up in one shared service, so a lookup cannot be tied to an app. Lookups go through the proxy when **Everything else** does, and through your normal DNS when it is **Direct**. Rules with domains and no apps override that for their domains.
+- **DNS tunnel apps.** An app that carries its traffic inside DNS queries must reach the DNS servers it asks. Give it a **Go direct** rule and turn on **Send this app's DNS directly**. This covers all its queries to public DNS servers, whatever else the rule lists, and your internet provider can see them. Other apps' DNS is not affected.
 - **Encrypted names.** Domains are recognised from DNS, TLS, HTTP and QUIC. A browser that uses its own encrypted DNS together with Encrypted Client Hello can hide them; app, IP and country rules still work.
 - **If the proxy stops** while you are connected, proxied traffic fails; it does not fall back to your normal connection. If you quit the app, traffic goes direct again, unless you turn on **Block traffic when the VPN is off**.
 - **Ping** does not go through SOCKS5, which only carries TCP and UDP.

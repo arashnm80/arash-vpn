@@ -218,6 +218,7 @@ function describe(r) {
   if (where.length) parts.push('to ' + list(where))
   if (r.ports) parts.push('on port ' + list(r.ports))
   if (r.network) parts.push(r.network.toUpperCase() + ' only')
+  if (r.directDns) parts.push('with its DNS')
   return parts.join(', ')
 }
 
@@ -343,6 +344,7 @@ function editRule(index, preset) {
       const list = await api('GET', 'processes')
       picker.replaceChildren(...list.map(p => h('button', { type: 'button', onclick: () => {
         apps.value = [...new Set([...lines(apps.value), p.name])].join('\n')
+        syncDns()
       } }, p.name, h('small', {}, p.path))))
       picker.hidden = false
     } catch (e) { toast(e.message) }
@@ -358,10 +360,16 @@ function editRule(index, preset) {
 
   const proxies = h('select', { 'aria-label': 'Proxy to use' }, config.proxies.map(p => h('option', { value: p.id }, p.name)))
   if (r.proxyId) proxies.value = r.proxyId
+  const directDns = h('input', { type: 'checkbox', className: 'switch', checked: !!r.directDns, 'aria-label': 'Send this app’s DNS directly' })
+  const dnsRow = h('div', { className: 'set' }, h('div', {}, h('b', {}, 'Send this app’s DNS directly'),
+    h('span', { className: 'hint' }, 'For DNS tunnel apps. Your internet provider can see these DNS queries.')), directDns)
+  const syncDns = () => { dnsRow.hidden = r.action !== 'direct' || !lines(apps.value).length }
+  apps.addEventListener('input', syncDns)
+  syncDns()
   const syncProxy = () => { proxies.hidden = r.action !== 'proxy' || config.proxies.length < 2 }
   const choice = h('div', { className: 'choice', role: 'radiogroup', 'aria-label': 'What to do' },
     [['proxy', 'Use proxy'], ['direct', 'Go direct'], ['block', 'Block']].map(([v, t]) => h('label', { className: v },
-      h('input', { type: 'radio', name: 'action', value: v, checked: r.action === v, onchange: () => { r.action = v; syncProxy() } }), t)))
+      h('input', { type: 'radio', name: 'action', value: v, checked: r.action === v, onchange: () => { r.action = v; syncProxy(); syncDns() } }), t)))
   syncProxy()
 
   openDialog(isNew ? 'Add rule' : 'Edit rule', [
@@ -369,6 +377,7 @@ function editRule(index, preset) {
     h('div', { className: 'field' }, h('b', {}, 'What to do'), choice, h('div', { style: 'margin-top:8px' }, proxies)),
     h('div', { className: 'field' }, h('label', {}, h('b', {}, 'Apps'), apps), pick, picker,
       h('span', { className: 'hint' }, 'One per line: a file name, a full path, or a folder ending in \\. You can use * as a wildcard. Empty means any app.')),
+    dnsRow,
     h('div', { className: 'two' },
       field('Domains', domains, 'Subdomains are included. Use = for an exact name, * as a wildcard, geosite:name for a ready-made list.'),
       field('IP addresses', ips, 'Single addresses, CIDR blocks or ranges.')),
@@ -379,6 +388,7 @@ function editRule(index, preset) {
     const rule = {
       ...r, name: name.value, apps: lines(apps.value), domains: lines(domains.value), ips: lines(ips.value),
       countries: [...chosen], ports: lines(ports.value), network: network.value,
+      directDns: (!dnsRow.hidden && directDns.checked) || undefined,
       proxyId: r.action === 'proxy' && config.proxies.length > 1 ? proxies.value : undefined,
     }
     return save(c => { if (isNew) c.rules.push(rule); else c.rules[index] = rule }, 'Rule saved')

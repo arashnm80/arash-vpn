@@ -1,8 +1,10 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -119,5 +121,49 @@ func TestSaveLoadAndValidate(t *testing.T) {
 	got.Rules = []Rule{{ID: "x", Ports: []string{"1"}, Action: ActionProxy, ProxyID: "gone"}}
 	if got.Validate() == nil {
 		t.Error("a rule with a deleted proxy was accepted")
+	}
+}
+
+func TestDirectDNS(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	// A file from before the option existed.
+	old := `{"proxies":[{"id":"a","host":"127.0.0.1","port":1080}],"rules":[{"id":"r","name":"x","enabled":true,"apps":["a.exe"],"action":"direct"}]}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, damaged, err := Load(path)
+	if err != nil || damaged != nil || c.Rules[0].DirectDNS {
+		t.Fatal(c, damaged, err)
+	}
+	save := func() string {
+		if err := c.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(path)
+		return string(data)
+	}
+	if strings.Contains(save(), "directDns") {
+		t.Error("the option is written although it is off")
+	}
+	c.Rules[0].DirectDNS = true
+	save()
+	if c, _, err = Load(path); err != nil || !c.Rules[0].DirectDNS {
+		t.Error("the option was lost", err)
+	}
+	c.Rules[0].Enabled = false // must survive, for when the rule is switched on again
+	if c.Validate() != nil || !c.Rules[0].DirectDNS {
+		t.Error("a disabled rule lost the option")
+	}
+	for _, r := range []Rule{
+		{ID: "1", Apps: []string{"a.exe"}, Action: ActionProxy},
+		{ID: "2", Apps: []string{"a.exe"}, Action: ActionBlock},
+		{ID: "3", Domains: []string{"a.com"}, Action: ActionDirect},
+		{ID: "4", Apps: []string{" "}, Ports: []string{"53"}, Action: ActionDirect},
+	} {
+		r.DirectDNS = true
+		c.Rules = []Rule{r}
+		if err := c.Validate(); err != nil || c.Rules[0].DirectDNS {
+			t.Errorf("rule %s: kept %v, %v", r.ID, c.Rules[0].DirectDNS, err)
+		}
 	}
 }

@@ -26,6 +26,7 @@ var interfaceName = map[bool]string{false: "arash-vpn"}[runtime.GOOS == "darwin"
 const (
 	tunnelDNS  = "172.19.88.2" // answered inside the tunnel
 	tunnelIPv4 = "172.19.88.1/30"
+	carrierNAT = "100.64.0.0/10" // shared by an internet provider's customers
 	tunnelIPv6 = "fdfe:dcba:9888::1/126"
 )
 
@@ -146,17 +147,46 @@ func ipConditions(ips []string) []string {
 	return out
 }
 
+func appPaths(r config.Rule) (paths []string) {
+	for _, a := range r.Apps {
+		paths = append(paths, config.AppRegex(a))
+	}
+	return paths
+}
+
+// directDNS returns the rules that let some apps' DNS queries out directly.
+// They belong before the rule that answers all other queries.
+func directDNS(c *config.Config) (rules []object, names []string) {
+	add := func(name string, r object) {
+		if rules == nil {
+			// Ordinary lookups go to the tunnel's own address or a home router.
+			// Those are still answered here, also for these apps.
+			rules = append(rules, object{"port": 53, "ip_is_private": true, "ip_cidr": []string{tunnelDNS + "/32", carrierNAT}, "action": "hijack-dns"})
+			names = append(names, "DNS")
+		}
+		rules = append(rules, r)
+		names = append(names, name)
+	}
+	for _, r := range c.Rules {
+		if !r.Enabled || !r.DirectDNS || r.Action != config.ActionDirect || len(r.Apps) == 0 {
+			continue
+		}
+		match := object{"process_path_regex": appPaths(r), "port": 53}
+		if !c.Settings.IPv6 {
+			add("IPv6 off", merge(match, object{"ip_version": 6, "action": "reject"}))
+		}
+		add(r.Name, merge(match, object{"action": "route", "outbound": tagDirect}))
+	}
+	return rules, names
+}
+
 // conditions splits a rule into matchers that are alternatives of each other.
 // Lists get their own matcher because mixing a rule-set with inline addresses
 // in one matcher does not reliably mean "either".
 func conditions(r config.Rule) []object {
 	base := object{}
 	if len(r.Apps) > 0 {
-		var apps []string
-		for _, a := range r.Apps {
-			apps = append(apps, config.AppRegex(a))
-		}
-		base["process_path_regex"] = apps
+		base["process_path_regex"] = appPaths(r)
 	}
 	var ports []int
 	var portRanges []string
@@ -257,6 +287,8 @@ func compile(c *config.Config, env environment) compiled {
 	if len(env.bypassPaths) > 0 {
 		add("Proxy program", object{"process_path_regex": exactPaths(env.bypassPaths), "action": "route", "outbound": tagDirect})
 	}
+	dnsRules, dnsNames := directDNS(c)
+	rules, names = append(rules, dnsRules...), append(names, dnsNames...)
 	add("DNS", object{"port": 53, "action": "hijack-dns"})
 	if c.Settings.BypassLAN {
 		add("Local network", object{"ip_is_private": true, "action": "route", "outbound": tagDirect})

@@ -150,6 +150,27 @@ func client(a []string) error {
 			}
 			fmt.Println(string(buf[:n]))
 		}
+	case "dns", "dns6": // one socket, several DNS servers; dns6 uses one for both IP versions
+		network, local := "udp4", &net.UDPAddr{}
+		if kind == "dns6" {
+			network = "udp"
+		}
+		if port, rest, ok := strings.Cut(target, "@"); ok {
+			local.Port, _ = strconv.Atoi(port)
+			target = rest
+		}
+		conn, err := net.ListenUDP(network, local)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		for i, t := range strings.Split(target, ",") {
+			addr, err := net.ResolveUDPAddr("udp4", t)
+			if err != nil {
+				return err
+			}
+			fmt.Println(t, askDNS(conn, addr, uint16(i+1)))
+		}
 	case "stun": // two real servers must see the same address, as in a call
 		conn, err := net.ListenUDP("udp4", nil)
 		if err != nil {
@@ -198,6 +219,32 @@ func client(a []string) error {
 		fmt.Println("HTTP", resp.StatusCode)
 	}
 	return nil
+}
+
+// askDNS asks for a name that only real DNS servers know, and not fakeDNS.
+func askDNS(conn *net.UDPConn, server *net.UDPAddr, id uint16) string {
+	q := new(dns.Msg)
+	q.SetQuestion("iana.org.", dns.TypeA)
+	q.Id = id
+	data, _ := q.Pack()
+	buf := make([]byte, 2048)
+	for range 3 {
+		conn.WriteToUDP(data, server)
+		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		for {
+			n, _, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				break
+			}
+			if a := new(dns.Msg); a.Unpack(buf[:n]) == nil && a.Id == id {
+				if len(a.Answer) > 0 {
+					return "REAL"
+				}
+				return "HIJACKED"
+			}
+		}
+	}
+	return "NOTHING"
 }
 
 func clientHello(name string) []byte {
@@ -394,7 +441,7 @@ func run(app string, online bool) error {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	for _, name := range []string{"SocksD", "AppProxied", "AppBlocked", "AppDirect"} {
+	for _, name := range []string{"SocksD", "AppProxied", "AppBlocked", "AppDirect", "AppTunnel"} {
 		data, err := os.ReadFile(self)
 		if err != nil {
 			return err
@@ -439,7 +486,8 @@ func run(app string, online bool) error {
 	    {"id":"4","enabled":true,"name":"block ip","ips":["198.51.100.60-198.51.100.70"],"action":"block"},
 	    {"id":"5","enabled":true,"name":"no udp","ips":["198.51.100.80"],"action":"proxy","proxyId":"q"},
 	    {"id":"6","enabled":` + fmt.Sprint(online) + `,"name":"iran","countries":["IR"],"action":"block"},
-	    {"id":"7","enabled":true,"name":"direct site","domains":["github.com"],"action":"direct"}
+	    {"id":"7","enabled":true,"name":"direct site","domains":["github.com"],"action":"direct"},
+	    {"id":"8","enabled":true,"name":"dns tunnel","apps":["AppTunnel"],"action":"direct","directDns":true}
 	  ],
 	  "shares": [
 	    {"id":"d","enabled":true,"server":"ssh://tester@` + sshd.address + `","port":18091,"exit":"direct"},
@@ -588,6 +636,24 @@ func run(app string, online bool) error {
 		contains("direct site reaches the internet", get("AppProxied", "http", "https://github.com/robots.txt"), "HTTP 200")
 		conns, _ := call("GET", "/api/connections")
 		check("and does so directly", "", strings.Contains(conns, `"rule":"direct site","action":"direct"`))
+
+		const servers = "8.8.8.8:53,1.1.1.1:53,9.9.9.9:53,8.8.4.4:53,1.0.0.1:53"
+		for _, kind := range []string{"dns", "dns6"} {
+			out := get("AppTunnel", kind, servers)
+			check("an app with direct DNS reaches every server, "+kind, out, strings.Count(out, "REAL") == 5)
+			out = get("AppProxied", kind, servers)
+			check("another app's DNS stays in the tunnel, "+kind, out, strings.Count(out, "HIJACKED") == 5)
+		}
+		contains("so does the DNS of another direct app", get("AppDirect", "dns", "8.8.8.8:53"), "HIJACKED")
+		contains("ordinary lookups of the DNS app do too", get("AppTunnel", "dns", "172.19.88.2:53"), "HIJACKED")
+		for i := range 5 {
+			address := fmt.Sprintf("%d@8.8.8.8:53", 25679+i)
+			contains("direct DNS from a given port", get("AppTunnel", "dns", address), "REAL")
+			out := get("AppProxied", "dns", address)
+			check("the next app on that port does not get it", out, out != "" && !strings.Contains(out, "REAL"))
+		}
+		conns, _ = call("GET", "/api/connections")
+		check("direct DNS is listed under its rule", "", strings.Contains(conns, `:53","rule":"dns tunnel","action":"direct"`))
 	}
 
 	if _, err := call("POST", "/api/disconnect"); err != nil {

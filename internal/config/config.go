@@ -58,6 +58,9 @@ type Rule struct {
 	Network   string   `json:"network,omitempty"` // "", "tcp" or "udp"
 	Action    string   `json:"action"`
 	ProxyID   string   `json:"proxyId,omitempty"` // empty: the first proxy
+	// DirectDNS lets the DNS queries of these apps out directly, whatever else
+	// the rule asks for. Only for a direct rule with apps.
+	DirectDNS bool `json:"directDns,omitempty"`
 }
 
 // Share offers one of this computer's internet connections as a proxy on a
@@ -401,6 +404,9 @@ func (c *Config) validateRule(r *Rule, i int) error {
 	}
 	if err := c.checkTarget(r.Action, r.ProxyID); err != nil {
 		return fail(err)
+	}
+	if r.Action != ActionDirect || len(r.Apps) == 0 {
+		r.DirectDNS = false // it would mean every app's DNS, or nothing
 	}
 	return nil
 }
