@@ -227,18 +227,33 @@ jobs:
           retention-days: 30
   release:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, killswitch, shares, recovery, unix]
+    needs: [windows, killswitch, shares, recovery] # Windows does not wait for the other systems
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: arash-vpn-*
+          pattern: arash-vpn-windows-*
           merge-multiple: true
           path: files
-      - run: '[[ $(ls files | wc -l) == 6 ]] && ls -l files'
+      - run: '[[ $(ls files | wc -l) == 2 ]] && ls -l files'
       - run: gh release create "$RELEASE" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+  release-unix:
+    needs: [release, unix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: arash-vpn-{linux,macos}-*
+          merge-multiple: true
+          path: files
+      - run: '[[ $(ls files | wc -l) == 4 ]] && ls -l files'
+      - run: gh release upload "$RELEASE" files/* --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
   verify-update:
@@ -285,7 +300,7 @@ jobs:
           if (Test-Path app/arash-vpn.exe.old) { throw "the old version was left behind" }
           Invoke-RestMethod "$api/quit" -Method Post -Headers $h | Out-Null
   verify-update-unix:
-    needs: release
+    needs: release-unix
     strategy:
       fail-fast: false
       matrix:

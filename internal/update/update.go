@@ -140,6 +140,17 @@ func (u *Updater) latest(ctx context.Context, clients []*http.Client, token stri
 	return release{}, last
 }
 
+// file finds the file for this computer. Those for some systems are added to
+// a release later than others.
+func (r release) file() (asset, bool) {
+	for _, a := range r.Assets {
+		if a.Name == assetName {
+			return a, true
+		}
+	}
+	return asset{}, false
+}
+
 // Check looks for a newer release.
 func (u *Updater) Check(ctx context.Context, clients []*http.Client, token string) error {
 	u.op.Lock()
@@ -155,7 +166,7 @@ func (u *Updater) check(ctx context.Context, clients []*http.Client, token strin
 	}
 	u.set(func(s *Status) {
 		s.Latest, s.Error = "", ""
-		if newer(r.Tag, s.Current) {
+		if _, ok := r.file(); ok && newer(r.Tag, s.Current) {
 			s.Latest = r.Tag
 		}
 	})
@@ -185,12 +196,7 @@ func (u *Updater) Install(ctx context.Context, clients []*http.Client, token str
 	if u.Status().Latest == "" {
 		return errors.New("this is already the latest version")
 	}
-	var a asset
-	for _, x := range r.Assets {
-		if x.Name == assetName {
-			a = x
-		}
-	}
+	a, _ := r.file()
 	digest, ok := strings.CutPrefix(a.Digest, "sha256:")
 	if a.URL == "" || !ok || a.Size <= 0 || a.Size > maxSize {
 		return fmt.Errorf("release %s has no usable %s", r.Tag, assetName)

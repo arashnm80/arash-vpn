@@ -91,3 +91,15 @@ func TestNewer(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseWithoutThisSystem(t *testing.T) {
+	u, c := setup(t, "v2.0.0", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(release{"v2.0.0", []asset{{"other-system", "x", 1, "sha256:0"}}})
+	}))
+	defer srv.Close()
+	u.url = srv.URL
+	if err := u.Check(context.Background(), c, ""); err != nil || u.Status().Latest != "" {
+		t.Error("an update without a file for this system was offered:", err, u.Status())
+	}
+}
